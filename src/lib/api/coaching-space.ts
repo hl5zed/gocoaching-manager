@@ -54,7 +54,15 @@ export type CoachingSpaceGoal = Pick<
 
 export type CoachingSpacePlan = Pick<
   Tables<"moksilgi_plans">,
-  "id" | "title" | "period_start" | "period_end" | "main_goal" | "updated_at"
+  | "id"
+  | "title"
+  | "period_start"
+  | "period_end"
+  | "main_goal"
+  | "mission_statement"
+  | "vision_year"
+  | "vision_statement"
+  | "updated_at"
 > & {
   latestReviewStatus: MoksilgiReviewStatus | null;
   latestReviewAt: string | null;
@@ -206,7 +214,9 @@ async function loadCoachingSpace(
       .limit(6),
     client
       .from("moksilgi_plans")
-      .select("id, title, period_start, period_end, main_goal, updated_at")
+      .select(
+        "id, title, period_start, period_end, main_goal, mission_statement, vision_year, vision_statement, updated_at",
+      )
       .eq("profile_id", coacheeId)
       .eq("status", "active")
       .is("deleted_at", null)

@@ -95,6 +95,10 @@ function excerpt(value: string | null | undefined, maxLength = 120) {
   return `${text.slice(0, maxLength - 1)}…`;
 }
 
+function hasText(value: string | null | undefined): value is string {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
 function goalProgress(goal: CoachingSpaceGoal) {
   if (
     typeof goal.target_value !== "number" ||
@@ -152,6 +156,14 @@ export function CoachingSpaceView({ space }: { space: CoachingSpaceData }) {
   const links = LINKS[viewer];
   const latestNextStep = space.feedback.find((item) => item.next_step?.trim());
   const counterpart = viewer === "coach" ? relationship.coachee : relationship.coach;
+  // 가장 최근에 수정된 활성 목실기 중 사명·비전·주요 목표가 하나라도 있는 계획
+  const missionPlan =
+    space.plans.find(
+      (plan) =>
+        hasText(plan.mission_statement) ||
+        hasText(plan.vision_statement) ||
+        hasText(plan.main_goal),
+    ) ?? null;
 
   return (
     <div className="space-y-6">
@@ -210,12 +222,51 @@ export function CoachingSpaceView({ space }: { space: CoachingSpaceData }) {
 
           <div className="grid gap-6 lg:grid-cols-2">
             <SectionCard
-              description="코치이가 세운 진행 중인 목표입니다."
+              description="코치이의 목실기 사명·비전과 진행 중인 목표입니다."
               href={links.goals}
               title="공동 목표"
             >
+              {missionPlan ? (
+                <div className="mb-4 rounded-control border border-brand-200 bg-brand-50 p-3">
+                  <p className="text-xs font-semibold text-brand-700">
+                    목실기에서 가져온 사명과 비전
+                  </p>
+                  <dl className="mt-2 space-y-2 text-sm">
+                    {hasText(missionPlan.mission_statement) ? (
+                      <div>
+                        <dt className="text-xs font-medium text-ink-faint">사명</dt>
+                        <dd className="whitespace-pre-line text-ink-strong">
+                          {missionPlan.mission_statement}
+                        </dd>
+                      </div>
+                    ) : null}
+                    {hasText(missionPlan.vision_statement) ? (
+                      <div>
+                        <dt className="text-xs font-medium text-ink-faint">
+                          비전{missionPlan.vision_year ? ` (${missionPlan.vision_year}년)` : ""}
+                        </dt>
+                        <dd className="whitespace-pre-line text-ink-strong">
+                          {missionPlan.vision_statement}
+                        </dd>
+                      </div>
+                    ) : null}
+                    {hasText(missionPlan.main_goal) ? (
+                      <div>
+                        <dt className="text-xs font-medium text-ink-faint">주요 목표</dt>
+                        <dd className="whitespace-pre-line text-ink-strong">
+                          {missionPlan.main_goal}
+                        </dd>
+                      </div>
+                    ) : null}
+                  </dl>
+                </div>
+              ) : null}
               {space.goals.length === 0 ? (
-                <EmptyText>진행 중인 목표가 없습니다.</EmptyText>
+                missionPlan ? null : (
+                  <EmptyText>
+                    아직 목실기 사명이나 진행 중인 목표가 없습니다.
+                  </EmptyText>
+                )
               ) : (
                 <ul className="space-y-3">
                   {space.goals.map((goal) => {
