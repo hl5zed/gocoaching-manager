@@ -577,6 +577,15 @@ export default async function MyCoachingPage() {
             >
               나의 성장 보기
             </ButtonLink>
+
+            <ButtonLink
+              className="w-full"
+              href="/my-coaching/coaching-space"
+              size="sm"
+              variant="secondary"
+            >
+              코치와 함께 보는 1:1 코칭 공간
+            </ButtonLink>
           </CardContent>
         </Card>
       </section>

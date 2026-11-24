@@ -2,6 +2,8 @@ import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { getSession } from "@/lib/auth/getSession";
 import { getCoachRelationshipDetail } from "@/lib/api/coach/relationship-detail";
+import { getCoachingSpaceForCoach } from "@/lib/api/coaching-space";
+import { CoachingSpaceView } from "@/components/coaching/CoachingSpaceView";
 import type {
   CoachingRelationshipStatus,
   RelationshipType,
@@ -184,6 +186,11 @@ export default async function CoachRelationshipDetailPage({
     notFound();
   }
 
+  const spaceResult = await getCoachingSpaceForCoach({
+    relationshipId: relationship.id,
+    coachProfileId: profile.id,
+  });
+
   return (
     <main className="min-h-screen bg-surface-app px-6 py-10 text-ink-strong">
       <section className="mx-auto w-full max-w-5xl">
@@ -208,6 +215,22 @@ export default async function CoachRelationshipDetailPage({
             </Link>
           </div>
         </div>
+
+        <section className="mt-8">
+          <h2 className="text-xl font-semibold">1:1 코칭 공간</h2>
+          <p className="mt-1 text-sm text-ink-muted">
+            코치이의 목표, 목실기, 주간 기록, 피드백, 공유된 성찰을 한곳에서 함께 봅니다.
+          </p>
+          <div className="mt-4">
+            {spaceResult.ok ? (
+              <CoachingSpaceView space={spaceResult.data} />
+            ) : (
+              <div className="rounded-control border border-red-200 bg-red-50 p-4 text-sm text-red-800">
+                지금 코칭 공간 기록을 불러올 수 없습니다.
+              </div>
+            )}
+          </div>
+        </section>
 
         <section className="mt-8 rounded-card border border-line-base bg-surface-card p-6">
           <h2 className="text-lg font-semibold">관계 요약</h2>

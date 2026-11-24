@@ -6,6 +6,7 @@ import {
   type CoachWeeklyLogFeedbackErrorCode,
   type CoachWeeklyLogFeedbackForm,
 } from "@/lib/api/coach/weekly-log-feedback";
+import { CoachingQuestionPicker } from "@/components/coaching/CoachingQuestionPicker";
 
 
 type CoachWeeklyLogFeedbackPageProps = {
@@ -265,9 +266,17 @@ function renderFeedbackForm(
         <form action={saveFeedbackAction} className="mt-4 grid gap-5">
           <input type="hidden" name="logId" value={id} />
 
+          <CoachingQuestionPicker
+            targets={[
+              { textareaId: "feedback-text-field", label: "피드백" },
+              { textareaId: "feedback-next-step-field", label: "다음 단계" },
+            ]}
+          />
+
           <label className="grid gap-2">
             <span className="text-sm font-medium text-ink-base">피드백</span>
             <textarea
+              id="feedback-text-field"
               name="feedback_text"
               rows={7}
               maxLength={3000}
@@ -290,6 +299,7 @@ function renderFeedbackForm(
           <label className="grid gap-2">
             <span className="text-sm font-medium text-ink-base">다음 단계</span>
             <textarea
+              id="feedback-next-step-field"
               name="next_step"
               rows={4}
               maxLength={2000}
