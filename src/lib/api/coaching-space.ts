@@ -409,6 +409,11 @@ export type CoacheeCoachingSpaceResult =
       ok: true;
       options: CoacheeSpaceRelationshipOption[];
       space: CoachingSpaceData | null;
+      /**
+       * 본인이 코치이인 관계가 없을 때만 계산한다. 코치로 맡고 있는 활성 관계 수로,
+       * 빈 화면에서 코치용 코칭 공간으로 안내하는 데 쓴다.
+       */
+      activeCoachRelationshipCount: number;
     }
   | { ok: false; reason: "fetch_failed" };
 
@@ -442,7 +447,24 @@ export async function getCoachingSpaceForCoachee(input: {
   const relationships = (data ?? []) as RelationshipRow[];
 
   if (relationships.length === 0) {
-    return { ok: true, options: [], space: null };
+    const { count, error: coachCountError } = await client
+      .from("coaching_relationships")
+      .select("id", { count: "exact", head: true })
+      .eq("coach_profile_id", input.coacheeProfileId)
+      .eq("status", "active")
+      .is("deleted_at", null);
+
+    if (coachCountError) {
+      // 안내 문구용 보조 정보이므로 실패해도 빈 화면은 그대로 보여준다.
+      logServerError("COACHEE_SPACE_COACH_COUNT_FAILED", coachCountError.message);
+    }
+
+    return {
+      ok: true,
+      options: [],
+      space: null,
+      activeCoachRelationshipCount: count ?? 0,
+    };
   }
 
   const coachIds = Array.from(
@@ -478,5 +500,10 @@ export async function getCoachingSpaceForCoachee(input: {
     return { ok: false, reason: "fetch_failed" };
   }
 
-  return { ok: true, options, space: spaceResult.data };
+  return {
+    ok: true,
+    options,
+    space: spaceResult.data,
+    activeCoachRelationshipCount: 0,
+  };
 }
