@@ -1,7 +1,11 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
 import type { MyProfileResult } from "@/lib/api/profile/me";
-import { DEFAULT_TIMEZONE, TIMEZONE_OPTIONS } from "@/lib/timezone";
+import {
+  DEFAULT_TIMEZONE,
+  getTimezoneLabel,
+  TIMEZONE_OPTIONS,
+} from "@/lib/timezone";
 import { getRoleLabel } from "@/lib/ui/labels";
 
 function displayValue(value: string | null): string {
@@ -232,7 +236,7 @@ export function ProfileEditView({
                   >
                     {TIMEZONE_OPTIONS.map((tz) => (
                       <option key={tz} value={tz}>
-                        {tz}
+                        {getTimezoneLabel(tz)}
                       </option>
                     ))}
                   </select>

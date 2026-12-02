@@ -83,6 +83,11 @@ function ScopeIdField({
           placeholder="권한 범위 유형을 먼저 선택하세요."
           type="text"
         />
+        <span className="text-xs leading-5 text-ink-faint">
+          이 역할의 권한을 구체적으로 어디에 적용할지 정하는 칸입니다. 예: 권한
+          범위 유형을 &quot;기관&quot;으로 고르면 여기서 어느 기관인지 선택합니다.
+          선택한 범위 안의 회원과 기록만 볼 수 있습니다.
+        </span>
       </label>
     );
   }
@@ -121,7 +126,8 @@ function ScopeIdField({
           ))}
         </select>
         <span className="text-xs leading-5 text-ink-faint">
-          권한 범위는 회원 소속 정보와 다를 수 있습니다.
+          이 역할의 권한이 적용될 대상입니다. 선택한 범위 안의 회원과 기록만 볼 수
+          있으며, 회원 소속 정보와 다를 수 있습니다.
         </span>
       </label>
     );
@@ -145,7 +151,12 @@ function ScopeIdField({
   );
 }
 
-export function AdminUserDirectCreatePanel() {
+export function AdminUserDirectCreatePanel({
+  canQuickCreateAffiliations = false,
+}: {
+  // 최고관리자일 때만 true. 소속 "새로 추가" 기능을 켠다(생성 API가 최고관리자 전용).
+  canQuickCreateAffiliations?: boolean;
+} = {}) {
   const [payload, setPayload] = useState<AdminUsersOptionsPayload | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -273,6 +284,7 @@ export function AdminUserDirectCreatePanel() {
                 </legend>
                 <div className="grid gap-4 md:grid-cols-2">
                   <AdminUserAffiliationFields
+                    allowQuickCreate={canQuickCreateAffiliations}
                     churchOptions={payload.options.churches}
                     countryOptions={payload.options.countries}
                     errors={{
@@ -392,6 +404,9 @@ export function AdminUserDirectCreatePanel() {
                         </option>
                       ))}
                     </select>
+                    <span className="text-xs leading-5 text-ink-faint">
+                      권한이 미치는 단위(국가·기관·교회·그룹 등)를 고릅니다.
+                    </span>
                   </label>
                   <ScopeIdField
                     optionsPayload={payload}

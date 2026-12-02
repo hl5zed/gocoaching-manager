@@ -3,7 +3,10 @@ import { redirect } from "next/navigation";
 import type { ReactNode } from "react";
 import { requireCoacheePageProfile } from "@/lib/api/my-coaching/coachee-page-auth";
 import { getVerifiedProfileId } from "@/lib/auth/verified-identity";
-import { MoksilgiMonthlyRecordForm } from "@/components/coachee/MoksilgiMonthlyRecordForm";
+import {
+  MoksilgiMonthlyAreaSaveButton,
+  MoksilgiMonthlyRecordForm,
+} from "@/components/coachee/MoksilgiMonthlyRecordForm";
 import { MoksilgiMonthlyPrintRecords } from "@/components/coachee/MoksilgiMonthlyPrintRecords";
 import { MoksilgiAreaCard } from "@/components/coachee/MoksilgiAreaCard";
 import { MoksilgiAppBar } from "@/components/coachee/MoksilgiSection";
@@ -123,19 +126,62 @@ function MonthLabel({ month }: { month: number }) {
   );
 }
 
-async function saveMonthlyRecordAction(formData: FormData) {
+// MoksilgiMonthlyRecordForm(embedded)의 입력 이름 규칙과 같아야 한다.
+function monthlyGoalFieldPrefix(detailGoalId: string) {
+  return `g_${detailGoalId}__`;
+}
+
+function monthlyAreaAnchorId(areaId: string) {
+  return `moksilgi-monthly-area-${areaId}`;
+}
+
+// 한 영역의 세부 목표 기록을 한 번에 저장한다.
+// 저장 규칙·소유권 검증은 기존 saveMyMoksilgiMonthlyRecord를 세부 목표마다 그대로 사용한다.
+async function saveMonthlyAreaRecordsAction(formData: FormData) {
   "use server";
 
-  const result = await saveMyMoksilgiMonthlyRecord(formData);
   const year = String(formData.get("year") ?? "");
   const month = String(formData.get("month") ?? "");
-  const base = `/my-coaching/moksilgi/monthly?year=${encodeURIComponent(year)}&month=${encodeURIComponent(month)}`;
+  const areaIdValue = formData.get("area_id");
+  const areaId = typeof areaIdValue === "string" ? areaIdValue.trim() : "";
+  const goalIds = [
+    ...new Set(
+      formData
+        .getAll("goal_ids")
+        .filter((value): value is string => typeof value === "string" && value.length > 0),
+    ),
+  ];
 
-  if (!result.ok) {
-    redirect(`${base}&error=save`);
+  let failedCount = 0;
+  // 요약 재계산이 서로 겹치지 않도록 순서대로 저장한다.
+  for (const goalId of goalIds) {
+    const prefix = monthlyGoalFieldPrefix(goalId);
+    const goalFormData = new FormData();
+    goalFormData.set("detail_goal_id", goalId);
+    goalFormData.set("year", year);
+    goalFormData.set("month", month);
+    for (const [key, value] of formData.entries()) {
+      if (key.startsWith(prefix)) {
+        goalFormData.append(key.slice(prefix.length), value);
+      }
+    }
+
+    const result = await saveMyMoksilgiMonthlyRecord(goalFormData);
+    if (!result.ok) {
+      failedCount += 1;
+    }
   }
 
-  redirect(`${base}&saved=1`);
+  const base = `/my-coaching/moksilgi/monthly?year=${encodeURIComponent(year)}&month=${encodeURIComponent(month)}`;
+  const areaQuery = areaId
+    ? `&area=${encodeURIComponent(areaId)}#${encodeURIComponent(monthlyAreaAnchorId(areaId))}`
+    : "";
+
+  if (goalIds.length === 0 || failedCount > 0) {
+    redirect(`${base}&error=save${areaQuery}`);
+  }
+
+  redirect(`${base}&saved=1${areaQuery}`);
 }
 
 function MonthSelector({ year, month }: { year: number; month: number }) {
@@ -411,6 +457,7 @@ export default async function MoksilgiMonthlyPage({
   });
   const saved = firstParam(params.saved) === "1";
   const error = firstParam(params.error) === "save";
+  const openAreaId = firstParam(params.area) ?? "";
 
   if (!result.ok && result.error.code === "UNAUTHORIZED") {
     redirect("/login?redirectTo=%2Fmy-coaching%2Fmoksilgi%2Fmonthly");
@@ -639,7 +686,9 @@ export default async function MoksilgiMonthlyPage({
             </Card>
 
               {areaStats.map(({ area, areaGoals, areaAverage }) => (
+                <div className="scroll-mt-20" id={monthlyAreaAnchorId(area.id)} key={area.id}>
                 <MoksilgiAreaCard
+                  defaultOpen={openAreaId === area.id}
                   areaKey={area.area_key}
                   areaSubtitle={
                     <I18nText
@@ -654,7 +703,6 @@ export default async function MoksilgiMonthlyPage({
                     />
                   }
                   detailGoalCount={areaGoals.length}
-                  key={area.id}
                   trailing={
                     <Badge tone={rateTone(areaAverage)}>
                       <I18nText k="myCoaching.moksilgi.monthly.areaAverage" fallback="현재 달성률" />{" "}
@@ -670,11 +718,24 @@ export default async function MoksilgiMonthlyPage({
                       />
                     </p>
                   ) : (
-                    <div className="space-y-4">
+                    <form action={saveMonthlyAreaRecordsAction} className="space-y-4">
+                      <input name="year" type="hidden" value={year} />
+                      <input name="month" type="hidden" value={month} />
+                      <input name="area_id" type="hidden" value={area.id} />
+                      {openAreaId === area.id && saved ? (
+                        <p className="rounded-control border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-700">
+                          이 영역의 기록이 모두 저장되었습니다.
+                        </p>
+                      ) : null}
+                      {openAreaId === area.id && error ? (
+                        <p className="rounded-control border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
+                          일부 또는 전체 기록을 저장하지 못했습니다. 입력 내용을 확인한 뒤 다시 저장하세요.
+                        </p>
+                      ) : null}
                       {areaGoals.map((goal) => (
                         <MoksilgiMonthlyRecordForm
-                          action={saveMonthlyRecordAction}
                           detailGoal={goal}
+                          embedded
                           key={goal.id}
                           month={month}
                           record={result.data.records.find(
@@ -683,9 +744,16 @@ export default async function MoksilgiMonthlyPage({
                           year={year}
                         />
                       ))}
-                    </div>
+                      <div className="flex flex-wrap items-center justify-end gap-3 border-t border-line-soft pt-3">
+                        <p className="text-xs text-ink-muted">
+                          이 영역의 세부 목표 {areaGoals.length}개 기록을 한 번에 저장합니다.
+                        </p>
+                        <MoksilgiMonthlyAreaSaveButton />
+                      </div>
+                    </form>
                   )}
                 </MoksilgiAreaCard>
+                </div>
               ))}
             </div>
 

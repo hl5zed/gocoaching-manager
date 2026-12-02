@@ -331,28 +331,70 @@ async function savePlanAction(formData: FormData) {
   redirect("/my-coaching/moksilgi?saved=plan");
 }
 
+// 세부 목표 저장/삭제 후에도 해당 영역 카드를 펼친 채 같은 위치로 돌아오도록 한다.
+function areaAnchorId(areaId: string) {
+  return `moksilgi-area-${areaId}`;
+}
+
+function newGoalAnchorId(areaId: string) {
+  return `moksilgi-new-goal-${areaId}`;
+}
+
+function goalAnchorId(goalId: string) {
+  return `moksilgi-goal-${goalId}`;
+}
+
+function detailGoalRedirectUrl(
+  key: "saved" | "error",
+  value: string,
+  areaId: string,
+  anchorId: string,
+) {
+  if (!areaId) {
+    return `/my-coaching/moksilgi?${key}=${value}`;
+  }
+
+  return `/my-coaching/moksilgi?${key}=${value}&area=${encodeURIComponent(areaId)}#${encodeURIComponent(anchorId)}`;
+}
+
+function formString(formData: FormData, name: string) {
+  const value = formData.get(name);
+  return typeof value === "string" ? value.trim() : "";
+}
+
 async function saveDetailGoalAction(formData: FormData) {
   "use server";
 
+  const areaId = formString(formData, "area_id");
+  const detailGoalId = formString(formData, "detail_goal_id");
+  // 새 세부 목표는 저장 후 비어 있는 추가 입력칸으로, 기존 목표는 그 목표 위치로 이동한다.
+  const anchorId = detailGoalId
+    ? goalAnchorId(detailGoalId)
+    : newGoalAnchorId(areaId);
   const result = await saveMyMoksilgiDetailGoal(formData);
 
   if (!result.ok) {
-    redirect("/my-coaching/moksilgi?error=detail");
+    redirect(detailGoalRedirectUrl("error", "detail", areaId, anchorId));
   }
 
-  redirect("/my-coaching/moksilgi?saved=detail");
+  redirect(detailGoalRedirectUrl("saved", "detail", areaId, anchorId));
 }
 
 async function deleteDetailGoalAction(formData: FormData) {
   "use server";
 
+  const areaId = formString(formData, "area_id");
   const result = await deleteMyMoksilgiDetailGoal(formData);
 
   if (!result.ok) {
-    redirect("/my-coaching/moksilgi?error=detail-delete");
+    redirect(
+      detailGoalRedirectUrl("error", "detail-delete", areaId, areaAnchorId(areaId)),
+    );
   }
 
-  redirect("/my-coaching/moksilgi?saved=detail-delete");
+  redirect(
+    detailGoalRedirectUrl("saved", "detail-delete", areaId, areaAnchorId(areaId)),
+  );
 }
 
 async function submitToCoachAction(formData: FormData) {
@@ -368,6 +410,21 @@ async function submitToCoachAction(formData: FormData) {
   redirect("/my-coaching/moksilgi?saved=submitted");
 }
 
+// 단위 입력 시 한/영 전환 없이 고를 수 있도록 자주 쓰는 단위를 추천한다.
+const UNIT_SUGGESTIONS = [
+  "회",
+  "번",
+  "권",
+  "장",
+  "쪽",
+  "절",
+  "시간",
+  "분",
+  "일",
+  "명",
+  "개",
+] as const;
+
 function TextInput({
   label,
   name,
@@ -380,6 +437,7 @@ function TextInput({
   pattern,
   inputMode,
   title,
+  list,
 }: {
   label: ReactNode;
   name: string;
@@ -392,6 +450,7 @@ function TextInput({
   pattern?: string;
   inputMode?: "numeric" | "decimal" | "text";
   title?: string;
+  list?: string;
 }) {
   return (
     <label className="block">
@@ -407,6 +466,7 @@ function TextInput({
         pattern={pattern}
         inputMode={inputMode}
         title={title}
+        list={list}
       />
       {helpText ? (
         <span className="mt-1 block text-xs leading-5 text-ink-muted">{helpText}</span>
@@ -593,6 +653,7 @@ function DetailGoalForm({
   detailGoal?: MoksilgiDetailGoal;
 }) {
   const strategies = detailGoal ? strategiesFromGoal(detailGoal) : [];
+  const unitListId = `moksilgi-unit-options-${detailGoal?.id ?? `new-${area.id}`}`;
 
   return (
     <form action={saveDetailGoalAction} className="mt-4 grid gap-4 rounded-card border border-line-base bg-surface-card p-4">
@@ -604,7 +665,19 @@ function DetailGoalForm({
       <div className="grid gap-4 sm:grid-cols-3">
         <TextInput label={<I18nText k="myCoaching.moksilgi.detailGoal.yearlyTarget" fallback="기간 목표량" />} name="annual_target" type="number" value={detailGoal?.annual_target} />
         <TextInput label={<I18nText k="myCoaching.moksilgi.detailGoal.monthlyTarget" fallback="월 목표량" />} name="monthly_target" placeholder="0.0" step="0.1" type="number" value={detailGoal?.monthly_target} />
-        <TextInput label={<I18nText k="myCoaching.moksilgi.detailGoal.unit" fallback="단위" />} maxLength={40} name="unit" value={detailGoal?.unit} />
+        <TextInput
+          helpText="목록에서 고르거나 직접 입력하세요."
+          label={<I18nText k="myCoaching.moksilgi.detailGoal.unit" fallback="단위" />}
+          list={unitListId}
+          maxLength={40}
+          name="unit"
+          value={detailGoal?.unit}
+        />
+        <datalist id={unitListId}>
+          {UNIT_SUGGESTIONS.map((unit) => (
+            <option key={unit} value={unit} />
+          ))}
+        </datalist>
       </div>
       <label className="block">
         <span className={LABEL_CLASS}>
@@ -659,6 +732,9 @@ export default async function MyMoksilgiPage({
   const resolvedSearchParams = searchParams ? await searchParams : {};
   const saved = normalizeMessage(resolvedSearchParams.saved);
   const error = normalizeMessage(resolvedSearchParams.error);
+  const openAreaId = normalizeMessage(resolvedSearchParams.area);
+  // "완료" 링크가 항상 현재 URL과 달라 페이지를 새로 불러오도록(=영역 카드가 닫히도록) 렌더 시각을 붙인다.
+  const closeToken = String(Date.now());
 
   const plan = result.ok ? result.data.plan : null;
   let versions: Array<{
@@ -907,7 +983,10 @@ export default async function MyMoksilgiPage({
                       return null;
                     }
 
+                    const isOpenArea = openAreaId === area.id;
+
                     return (
+                      <div className="scroll-mt-20" id={areaAnchorId(area.id)} key={area.id}>
                       <MoksilgiAreaCard
                         areaKey={area.area_key}
                         areaSubtitle={
@@ -922,14 +1001,29 @@ export default async function MyMoksilgiPage({
                             fallback={`목표 ${area.sort_order}: ${area.area_title}`}
                           />
                         }
+                        defaultOpen={isOpenArea}
                         detailGoalCount={detailGoals.length}
-                        key={area.id}
                       >
+                        {isOpenArea && (saved === "detail" || saved === "detail-delete") ? (
+                          <p className="rounded-control border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-700">
+                            {saved === "detail"
+                              ? "세부 목표가 저장되었습니다. 이어서 다음 세부 목표를 입력하거나, 다 입력했으면 아래 \"완료\"를 누르세요."
+                              : "세부 목표가 삭제되었습니다."}
+                          </p>
+                        ) : null}
+                        {isOpenArea && (error === "detail" || error === "detail-delete") ? (
+                          <p className="rounded-control border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
+                            {error === "detail"
+                              ? "세부 목표를 저장하지 못했습니다. 입력 내용을 확인한 뒤 다시 시도하세요."
+                              : "세부 목표를 삭제하지 못했습니다. 다시 시도하세요."}
+                          </p>
+                        ) : null}
                         {detailGoals.length > 0 ? (
                           <div className="grid gap-3">
                             {detailGoals.map((goal) => (
                               <div
-                                className="rounded-card border border-line-base bg-surface-app p-4"
+                                className="scroll-mt-20 rounded-card border border-line-base bg-surface-app p-4"
+                                id={goalAnchorId(goal.id)}
                                 key={goal.id}
                               >
                                 <div className="flex flex-wrap items-start justify-between gap-3">
@@ -990,8 +1084,28 @@ export default async function MyMoksilgiPage({
                           </p>
                         )}
 
-                        <DetailGoalForm area={area} planId={plan.id} />
+                        <div className="scroll-mt-20" id={newGoalAnchorId(area.id)}>
+                          {detailGoals.length > 0 ? (
+                            <p className="text-sm font-medium text-ink-base">
+                              세부 목표 추가
+                            </p>
+                          ) : null}
+                          <DetailGoalForm area={area} planId={plan.id} />
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-end gap-3 border-t border-line-soft pt-3">
+                          <p className="text-xs text-ink-muted">
+                            저장하지 않은 입력 내용은 &quot;완료&quot;를 누르면 사라집니다.
+                          </p>
+                          <a
+                            className="inline-flex items-center justify-center rounded-control border border-line-base bg-surface-card px-4 py-2 text-sm font-medium text-ink-base hover:bg-surface-app"
+                            href={`/my-coaching/moksilgi?closed=${closeToken}#${areaAnchorId(area.id)}`}
+                          >
+                            완료
+                          </a>
+                        </div>
                       </MoksilgiAreaCard>
+                      </div>
                     );
                   })}
                 </div>

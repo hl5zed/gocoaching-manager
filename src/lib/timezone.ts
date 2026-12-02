@@ -3,10 +3,36 @@ export const TIMEZONE_OPTIONS = [
   "Asia/Bangkok",
   "Asia/Seoul",
   "UTC",
-  "America/Los_Angeles",
   "America/New_York",
+  "America/Chicago",
+  "America/Denver",
+  "America/Phoenix",
+  "America/Los_Angeles",
+  "America/Anchorage",
+  "America/Adak",
+  "Pacific/Honolulu",
   "Europe/London",
 ] as const;
+
+// 화면 표시용 라벨. 저장 값(IANA 이름)은 그대로 유지한다.
+export const TIMEZONE_LABELS: Record<(typeof TIMEZONE_OPTIONS)[number], string> = {
+  "Asia/Bangkok": "태국 (Asia/Bangkok)",
+  "Asia/Seoul": "한국 (Asia/Seoul)",
+  UTC: "협정 세계시 (UTC)",
+  "America/New_York": "미국 동부 (ET: EST / EDT)",
+  "America/Chicago": "미국 중부 (CT: CST / CDT)",
+  "America/Denver": "미국 산악 (MT: MST / MDT)",
+  "America/Phoenix": "미국 산악 - 애리조나 (MST, 서머타임 없음)",
+  "America/Los_Angeles": "미국 태평양 (PT: PST / PDT)",
+  "America/Anchorage": "미국 알래스카 (AKT: AKST / AKDT)",
+  "America/Adak": "미국 하와이-알류샨 - 알류샨 열도 (HST / HDT)",
+  "Pacific/Honolulu": "미국 하와이-알류샨 - 하와이 (HST, 서머타임 없음)",
+  "Europe/London": "영국 (Europe/London)",
+};
+
+export function getTimezoneLabel(timezone: string) {
+  return (TIMEZONE_LABELS as Record<string, string>)[timezone] ?? timezone;
+}
 
 type DateParts = {
   day: number;

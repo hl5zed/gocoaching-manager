@@ -227,17 +227,39 @@ function normalizeGroupType(value: unknown) {
     : DEFAULT_GROUP_TYPE;
 }
 
+// \uc774\ub984\uc73c\ub85c \uacb0\uc815\ub418\ub294 \uc9e7\uc740 \ud574\uc2dc(FNV-1a 32bit). \uac19\uc740 \uc774\ub984\uc740 \ud56d\uc0c1 \uac19\uc740 \uac12\uc744 \ub0b8\ub2e4.
+function hashRegionName(value: string) {
+  let hash = 0x811c9dc5;
+
+  for (let index = 0; index < value.length; index += 1) {
+    hash ^= value.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193);
+  }
+
+  return (hash >>> 0).toString(16).padStart(8, "0");
+}
+
 function createRegionCode(name: string) {
-  const normalized = name
-    .trim()
-    .toLowerCase()
+  const trimmed = name.trim().toLowerCase();
+  const asciiFolded = trimmed
     .normalize("NFKD")
-    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[\u0300-\u036f]/g, "");
+  const normalized = asciiFolded
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
-    .slice(0, 80);
+    .slice(0, 70);
 
-  return normalized || "region";
+  // \ud55c\uae00 \ub4f1 \uc601\ubb38\uc73c\ub85c \ubc14\uafc0 \uc218 \uc5c6\ub294 \uae00\uc790\uac00 \uc788\uc73c\uba74 \ubaa8\ub450 "region"\uc73c\ub85c \uac19\uc544\uc838
+  // \uac19\uc740 \uad6d\uac00\uc5d0 \ub450 \ubc88\uc9f8 \uc9c0\uc5ed\uc744 \ucd94\uac00\ud560 \uc218 \uc5c6\uc5c8\ub2e4. \uc774 \uacbd\uc6b0 \uc774\ub984 \ud574\uc2dc\ub97c \ubd99\uc5ec \uad6c\ubd84\ud55c\ub2e4.
+  // \uc601\ubb38/\uc22b\uc790/\uae30\ud638\ub85c\ub9cc \ub41c \uc774\ub984\uc740 \uae30\uc874\uacfc \uac19\uc740 \ucf54\ub4dc\ub97c \uc720\uc9c0\ud55c\ub2e4.
+  const hasNonAsciiLetters = /[^\u0000-\u007f]/.test(asciiFolded);
+
+  if (!hasNonAsciiLetters) {
+    return normalized || "region";
+  }
+
+  const hash = hashRegionName(trimmed.normalize("NFC"));
+  return `${normalized || "region"}-${hash}`;
 }
 
 function normalizeNullableUuid(value: unknown) {

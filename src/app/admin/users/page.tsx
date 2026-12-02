@@ -765,7 +765,9 @@ export default async function AdminUsersPage({
       </p>
 
       <div>
-        <AdminUserDirectCreatePanel />
+        <AdminUserDirectCreatePanel
+          canQuickCreateAffiliations={admin.roles.includes("super_admin")}
+        />
       </div>
 
         {!error ? (

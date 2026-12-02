@@ -146,6 +146,11 @@ function actualDisplay({
   return "-";
 }
 
+// 월별 페이지의 영역 저장 액션(saveMonthlyAreaRecordsAction)과 같은 규칙이어야 한다.
+function monthlyGoalFieldPrefix(detailGoalId: string) {
+  return `g_${detailGoalId}__`;
+}
+
 function StatChip({ children }: { children: ReactNode }) {
   return (
     <span className="inline-flex items-center gap-1 rounded-control bg-surface-sunken px-2.5 py-1 text-xs font-medium text-ink-base">
@@ -174,13 +179,19 @@ export function MoksilgiMonthlyRecordForm({
   record,
   year,
   month,
+  embedded = false,
 }: {
-  action: (formData: FormData) => void | Promise<void>;
+  // embedded일 때는 상위 영역 form이 저장하므로 사용하지 않는다.
+  action?: (formData: FormData) => void | Promise<void>;
   detailGoal: MoksilgiMonthlyDetailGoal;
   record: MoksilgiMonthlyRecord | undefined;
   year: number;
   month: number;
+  embedded?: boolean;
 }) {
+  // 영역 단위 일괄 저장 시 세부 목표별 입력을 구분하기 위해 이름 앞에 세부 목표 ID를 붙인다.
+  const fieldName = (name: string) =>
+    embedded ? `${monthlyGoalFieldPrefix(detailGoal.id)}${name}` : name;
   const dailyChecks = boolMap(record?.daily_checks_json ?? {});
   const weeklyCounts = numberMap(record?.weekly_counts_json ?? {});
   const strategies = strategyList(detailGoal.strategies_json);
@@ -205,14 +216,17 @@ export function MoksilgiMonthlyRecordForm({
       ? (record.actual_value / detailGoal.annual_target) * 100
       : 0;
 
-  return (
-    <form
-      action={action}
-      className="space-y-4 rounded-xl border border-line-base bg-surface-app p-4"
-    >
-      <input name="detail_goal_id" type="hidden" value={detailGoal.id} />
-      <input name="year" type="hidden" value={year} />
-      <input name="month" type="hidden" value={month} />
+  const content = (
+    <>
+      {embedded ? (
+        <input name="goal_ids" type="hidden" value={detailGoal.id} />
+      ) : (
+        <>
+          <input name="detail_goal_id" type="hidden" value={detailGoal.id} />
+          <input name="year" type="hidden" value={year} />
+          <input name="month" type="hidden" value={month} />
+        </>
+      )}
 
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
@@ -257,7 +271,7 @@ export function MoksilgiMonthlyRecordForm({
                   aria-label={`${day}일`}
                   className="peer sr-only"
                   defaultChecked={dailyChecks.get(String(day)) ?? false}
-                  name={`day_${day}`}
+                  name={fieldName(`day_${day}`)}
                   type="checkbox"
                 />
                 <span className="flex h-9 items-center justify-center rounded-control border border-line-base bg-surface-card text-xs text-ink-muted transition-colors peer-checked:border-brand-600 peer-checked:bg-brand-600 peer-checked:font-medium peer-checked:text-white peer-disabled:opacity-60">
@@ -288,7 +302,7 @@ export function MoksilgiMonthlyRecordForm({
                   className={INPUT_CLASS}
                   defaultValue={weeklyCounts.get(`week${index + 1}`) ?? 0}
                   min={0}
-                  name={`week${index + 1}`}
+                  name={fieldName(`week${index + 1}`)}
                   step="any"
                   type="number"
                 />
@@ -305,7 +319,7 @@ export function MoksilgiMonthlyRecordForm({
             <input
               className={INPUT_CLASS}
               defaultValue={record?.actual_value ?? ""}
-              name="actual_value"
+              name={fieldName("actual_value")}
               step="any"
               type="number"
             />
@@ -333,7 +347,7 @@ export function MoksilgiMonthlyRecordForm({
           <input
             className={INPUT_CLASS}
             defaultValue={record?.target_value ?? detailGoal.monthly_target ?? ""}
-            name="target_value"
+            name={fieldName("target_value")}
             step="any"
             type="number"
           />
@@ -345,7 +359,7 @@ export function MoksilgiMonthlyRecordForm({
           <input
             className={INPUT_CLASS}
             defaultValue={detailGoal.annual_target ?? ""}
-            name="annual_target"
+            name={fieldName("annual_target")}
             step="any"
             type="number"
           />
@@ -360,12 +374,40 @@ export function MoksilgiMonthlyRecordForm({
           className={INPUT_CLASS}
           defaultValue={record?.comment ?? ""}
           maxLength={2000}
-          name="comment"
+          name={fieldName("comment")}
           rows={3}
         />
       </label>
 
-      <SaveButton />
+      {embedded ? null : <SaveButton />}
+    </>
+  );
+
+  const className = "space-y-4 rounded-xl border border-line-base bg-surface-app p-4";
+
+  // embedded: 영역 단위 form 안에 들어가므로 자체 form/저장 버튼 없이 입력칸만 렌더링한다.
+  if (embedded) {
+    return <div className={className}>{content}</div>;
+  }
+
+  return (
+    <form action={action} className={className}>
+      {content}
     </form>
+  );
+}
+
+// 영역 단위 일괄 저장 버튼. 영역 form 안에서 사용한다.
+export function MoksilgiMonthlyAreaSaveButton() {
+  const { pending } = useFormStatus();
+
+  return (
+    <Button disabled={pending} icon="save" type="submit" variant="primary">
+      {pending ? (
+        <I18nText k="myCoaching.moksilgi.monthly.saving" fallback="저장 중..." />
+      ) : (
+        "이 영역 모두 저장"
+      )}
+    </Button>
   );
 }
