@@ -60,7 +60,7 @@ export function AdminUserAffiliationFields({
   initialValues?: AffiliationValues;
   organizationOptions?: AdminOrganizationSummary[];
   regionOptions?: AdminLookupSummary[];
-  // true일 때만 목록에 없는 지역/기관/세부 교회를 바로 추가할 수 있다(최고관리자 전용).
+  // true일 때만 목록에 없는 지역/기관/세부 교회/그룹을 바로 추가할 수 있다(최고관리자 전용).
   allowQuickCreate?: boolean;
 }) {
   // "새로 추가"로 만든 항목. 서버 목록과 합쳐서 보여 준다.
@@ -69,12 +69,16 @@ export function AdminUserAffiliationFields({
     AdminOrganizationSummary[]
   >([]);
   const [addedChurches, setAddedChurches] = useState<AdminLookupSummary[]>([]);
+  const [addedGroups, setAddedGroups] = useState<AdminLookupSummary[]>([]);
   const safeChurchOptions = [
     ...(Array.isArray(churchOptions) ? churchOptions : []),
     ...addedChurches,
   ];
   const safeCountryOptions = Array.isArray(countryOptions) ? countryOptions : [];
-  const safeGroupOptions = Array.isArray(groupOptions) ? groupOptions : [];
+  const safeGroupOptions = [
+    ...(Array.isArray(groupOptions) ? groupOptions : []),
+    ...addedGroups,
+  ];
   const rawOrganizationOptions: OrganizationOption[] = [
     ...(Array.isArray(organizationOptions) ? organizationOptions : []),
     ...addedOrganizations,
@@ -280,8 +284,46 @@ export function AdminUserAffiliationFields({
     />
   ) : null;
 
+  const groupQuickAdd = allowQuickCreate ? (
+    <AffiliationQuickAdd
+      existingNames={safeGroupOptions
+        .filter((group) => group.church_id === churchId)
+        .map((group) => group.name)}
+      kind="group"
+      onCreated={(created) => {
+        setAddedGroups((current) => [
+          ...current,
+          {
+            id: created.id,
+            name: created.name,
+            country_id: created.country_id,
+            organization_id: created.organization_id,
+            church_id: created.church_id ?? churchId,
+          },
+        ]);
+        setGroupId(created.id);
+      }}
+      parentId={churchId}
+      parentMissingMessage="먼저 세부 교회를 선택하세요."
+    />
+  ) : null;
+
   return (
     <>
+      {allowQuickCreate ? (
+        <p className="col-span-full text-xs leading-5 text-ink-faint">
+          목록에 있는 소속의 이름을 고치거나 사용을 중지하려면{" "}
+          <a
+            className="font-medium text-brand-600 hover:underline"
+            href="/admin/settings/affiliations"
+            rel="noopener noreferrer"
+            target="_blank"
+          >
+            소속 선택값 관리 ↗
+          </a>
+          에서 하세요. (새 탭으로 열립니다)
+        </p>
+      ) : null}
       <label className="grid gap-1 text-sm">
         <span className="font-medium text-ink-base">
           <I18nText k="members.country" fallback="소속 국가" />
@@ -450,6 +492,7 @@ export function AdminUserAffiliationFields({
             세부 교회 안의 가장 작은 모임 단위(목장·셀·팀 등)입니다. 세부 교회를
             선택하면 그 교회에 속한 그룹만 표시됩니다.
           </span>
+          {groupQuickAdd}
           {errors?.groups ? (
             <span className="text-xs text-amber-700">{errors.groups}</span>
           ) : null}
@@ -467,6 +510,7 @@ export function AdminUserAffiliationFields({
           <span className="text-xs leading-5 text-ink-faint">
             그룹/팀/목장은 세부 교회 안의 가장 작은 모임 단위(목장·셀·팀 등)입니다.
           </span>
+          {groupQuickAdd}
           {errors?.groups ? (
             <span className="text-xs text-amber-700">{errors.groups}</span>
           ) : null}

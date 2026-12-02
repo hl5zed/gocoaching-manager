@@ -8,13 +8,14 @@ import type { OrganizationType } from "@/types/database";
 // 회원 등록 폼 안에서 목록에 없는 지역/기관/세부 교회를 바로 추가한다.
 // 이 컴포넌트는 등록 form 안에 들어가므로 form/name 속성을 쓰지 않는다(등록 값에 섞이지 않도록).
 
-export type QuickAddKind = "region" | "organization" | "church";
+export type QuickAddKind = "region" | "organization" | "church" | "group";
 
 export type QuickAddCreatedOption = {
   id: string;
   name: string;
   country_id: string | null;
   organization_id: string | null;
+  church_id: string | null;
   is_active: boolean;
 };
 
@@ -22,6 +23,7 @@ const KIND_LABEL: Record<QuickAddKind, string> = {
   region: "지역/도시",
   organization: "소속 기관/교회",
   church: "세부 교회",
+  group: "그룹/팀/목장",
 };
 
 // 화면 표시용 라벨(서버 전용 organizations.ts의 라벨과 동일하게 유지).
@@ -33,6 +35,15 @@ const ORGANIZATION_TYPE_LABELS: Record<OrganizationType, string> = {
   nonprofit: "비영리단체",
   other: "기타",
 };
+
+// 라벨 끝 글자의 받침 유무로 목적격 조사(을/를)를 고른다. 예: "목장을", "교회를"
+function withObjectParticle(word: string) {
+  const code = word.charCodeAt(word.length - 1) - 0xac00;
+  if (code < 0 || code > 11171) {
+    return `${word}를`;
+  }
+  return code % 28 === 0 ? `${word}를` : `${word}을`;
+}
 
 function normalizeForCompare(value: string) {
   return value.replace(/\s+/g, "").toLowerCase();
@@ -57,7 +68,7 @@ function readErrorMessage(json: unknown) {
 
 function readCreatedOption(
   json: unknown,
-  key: "region" | "church" | "organization",
+  key: QuickAddKind,
 ): QuickAddCreatedOption | null {
   if (!isRecord(json) || json.ok !== true || !isRecord(json.data)) {
     return null;
@@ -79,6 +90,7 @@ function readCreatedOption(
     name,
     country_id: readString(row, "country_id"),
     organization_id: readString(row, "organization_id"),
+    church_id: readString(row, "church_id"),
     is_active: row.is_active === false ? false : true,
   };
 }
@@ -93,7 +105,7 @@ export function AffiliationQuickAdd({
   existingNames: string[];
   kind: QuickAddKind;
   onCreated: (option: QuickAddCreatedOption) => void;
-  // region/organization: 국가 ID, church: 기관 ID
+  // region/organization: 국가 ID, church: 기관 ID, group: 세부 교회 ID
   parentId: string;
   parentMissingMessage: string;
 }) {
@@ -126,7 +138,7 @@ export function AffiliationQuickAdd({
   if (!parentId) {
     return (
       <span className="text-xs leading-5 text-ink-faint">
-        목록에 없는 {label}를 추가하려면 {parentMissingMessage}
+        목록에 없는 {withObjectParticle(label)} 추가하려면 {parentMissingMessage}
       </span>
     );
   }
@@ -155,7 +167,9 @@ export function AffiliationQuickAdd({
             body:
               kind === "region"
                 ? { intent: "create_region", country_id: parentId, name: trimmedName }
-                : { intent: "create_church", organization_id: parentId, name: trimmedName },
+                : kind === "church"
+                  ? { intent: "create_church", organization_id: parentId, name: trimmedName }
+                  : { intent: "create_group", church_id: parentId, name: trimmedName },
           };
 
     try {
@@ -169,7 +183,7 @@ export function AffiliationQuickAdd({
 
       if (!response.ok || !created) {
         setErrorMessage(
-          readErrorMessage(json) ?? `${label}를 추가하지 못했습니다. 다시 시도하세요.`,
+          readErrorMessage(json) ?? `${withObjectParticle(label)} 추가하지 못했습니다. 다시 시도하세요.`,
         );
         return;
       }
@@ -179,7 +193,7 @@ export function AffiliationQuickAdd({
       setName("");
       setIsOpen(false);
     } catch {
-      setErrorMessage(`${label}를 추가하지 못했습니다. 네트워크 상태를 확인하세요.`);
+      setErrorMessage(`${withObjectParticle(label)} 추가하지 못했습니다. 네트워크 상태를 확인하세요.`);
     } finally {
       setIsSaving(false);
     }

@@ -562,9 +562,11 @@ function StatusChangeForm({ user }: { user: AdminUserSummary }) {
 }
 
 function ProfileUpdateForm({
+  canQuickCreateAffiliations,
   onUserUpdated,
   user,
 }: {
+  canQuickCreateAffiliations: boolean;
   onUserUpdated: (user: AdminUserSummary) => void;
   user: AdminUserSummary;
 }) {
@@ -740,6 +742,7 @@ function ProfileUpdateForm({
           <legend className="px-1 text-sm font-semibold text-ink-base">소속 정보</legend>
           <div className="grid gap-3 sm:grid-cols-2">
             <AdminUserAffiliationFields
+              allowQuickCreate={canQuickCreateAffiliations}
               churchOptions={options.churches}
               countryOptions={options.countries}
               errors={{
@@ -838,9 +841,11 @@ function ProfileUpdateForm({
 }
 
 function MemberDetailContent({
+  canQuickCreateAffiliations,
   detail,
   onUserUpdated,
 }: {
+  canQuickCreateAffiliations: boolean;
   detail: DetailPayload;
   onUserUpdated: (user: AdminUserSummary) => void;
 }) {
@@ -894,7 +899,11 @@ function MemberDetailContent({
       <section className="mt-4 rounded-md border border-line-base p-4">
         <h3 className="text-base font-semibold">회원 정보 관리</h3>
         <div className="mt-4 grid gap-4">
-          <ProfileUpdateForm onUserUpdated={onUserUpdated} user={user} />
+          <ProfileUpdateForm
+            canQuickCreateAffiliations={canQuickCreateAffiliations}
+            onUserUpdated={onUserUpdated}
+            user={user}
+          />
           <LoginGuideCopyButton email={user.email} />
           <StatusChangeForm user={user} />
         </div>
@@ -967,7 +976,14 @@ function MemberDetailContent({
   );
 }
 
-export function AdminUserDetailDrawer({ user }: { user: AdminUserSummary }) {
+export function AdminUserDetailDrawer({
+  canQuickCreateAffiliations = false,
+  user,
+}: {
+  // 최고관리자일 때만 true. 소속 수정 칸에서 "새로 추가"를 켠다(생성 API가 최고관리자 전용).
+  canQuickCreateAffiliations?: boolean;
+  user: AdminUserSummary;
+}) {
   const [detail, setDetail] = useState<DetailPayload | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -1040,6 +1056,7 @@ export function AdminUserDetailDrawer({ user }: { user: AdminUserSummary }) {
 
         {detail ? (
           <MemberDetailContent
+            canQuickCreateAffiliations={canQuickCreateAffiliations}
             detail={detail}
             onUserUpdated={(nextUser) =>
               setDetail((current) =>

@@ -1045,7 +1045,10 @@ export default async function AdminUsersPage({
                                   representativeRole={representativeRole}
                                   user={user}
                                 />
-                                <AdminUserDetailDrawer user={user} />
+                                <AdminUserDetailDrawer
+                                  canQuickCreateAffiliations={admin.roles.includes("super_admin")}
+                                  user={user}
+                                />
                               </div>
                             </td>
                           </>
