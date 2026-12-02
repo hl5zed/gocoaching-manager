@@ -19,8 +19,9 @@ const variantClass: Record<ButtonVariant, string> = {
 
 const sizeClass: Record<ButtonSize, string> = {
   lg: "min-h-12 px-5 py-3 text-base",
-  md: "min-h-10 px-4 py-2.5 text-sm",
-  sm: "min-h-9 px-3 py-2 text-xs",
+  // 터치 기기(pointer: coarse)에서는 최소 44px 터치 타깃을 보장한다.
+  md: "min-h-10 [@media(pointer:coarse)]:min-h-11 px-4 py-2.5 text-sm",
+  sm: "min-h-9 [@media(pointer:coarse)]:min-h-11 px-3 py-2 text-xs",
 };
 
 type SharedProps = {

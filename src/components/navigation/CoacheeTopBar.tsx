@@ -46,6 +46,14 @@ export function CoacheeTopBar() {
           <ButtonLink href="/dashboard" icon="dashboard" size="sm">
             {t("nav.dashboard", "나의 홈")}
           </ButtonLink>
+          <ButtonLink
+            href="/profile"
+            icon="settings"
+            size="sm"
+            variant="secondary"
+          >
+            {t("dashboard.myProfile", "내 프로필")}
+          </ButtonLink>
           <LanguageSwitcher />
           <Button
             disabled={isSigningOut}

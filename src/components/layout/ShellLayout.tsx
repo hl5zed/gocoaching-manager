@@ -79,7 +79,7 @@ export function ShellLayout({
           />
           <aside
             aria-label="사이드바"
-            className="fixed inset-y-0 left-0 z-50 w-sidebar max-w-[85vw] border-r border-line-soft bg-surface-sidebar shadow-overlay"
+            className="fixed inset-y-0 left-0 z-50 w-sidebar max-w-[85vw] border-r border-line-soft bg-surface-sidebar pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pt-[env(safe-area-inset-top)] shadow-overlay"
           >
             {sidebarContent}
           </aside>
@@ -88,11 +88,11 @@ export function ShellLayout({
 
       {/* 본문 영역 */}
       <div className="flex min-h-screen flex-col lg:pl-sidebar">
-        <header className="print:hidden sticky top-0 z-20 flex h-topbar shrink-0 items-center gap-3 border-b border-line-soft bg-surface-card/95 px-4 backdrop-blur sm:px-6">
+        <header className="print:hidden sticky top-0 z-20 flex h-topbar shrink-0 items-center gap-3 border-b border-line-soft bg-surface-card/95 pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] backdrop-blur sm:pl-[max(1.5rem,env(safe-area-inset-left))] sm:pr-[max(1.5rem,env(safe-area-inset-right))]">
           <button
             aria-expanded={mobileOpen}
             aria-label={mobileOpen ? "메뉴 닫기" : "메뉴 열기"}
-            className="flex h-9 w-9 items-center justify-center rounded-control border border-line-base text-ink-base hover:bg-surface-sunken lg:hidden"
+            className="flex h-11 w-11 items-center justify-center rounded-control border border-line-base text-ink-base hover:bg-surface-sunken lg:hidden"
             onClick={() => setMobileOpen((open) => !open)}
             type="button"
           >
@@ -124,7 +124,7 @@ export function ShellLayout({
             </div>
           ) : null}
         </header>
-        <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-6 sm:px-6 lg:px-8">
+        <main className="mx-auto w-full max-w-7xl flex-1 px-4 pb-[calc(1.5rem+env(safe-area-inset-bottom))] pt-6 sm:px-6 lg:px-8">
           {children}
         </main>
       </div>

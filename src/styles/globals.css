@@ -118,6 +118,26 @@ textarea {
   overflow-wrap: anywhere;
 }
 
+/* PWA Phase 3-1: 터치 시 더블탭 확대·탭 지연 방지 */
+button,
+a,
+[role="button"],
+input,
+select,
+textarea,
+label {
+  touch-action: manipulation;
+}
+
+/* PWA Phase 3-1: iOS 입력칸 포커스 시 자동 확대 방지 (16px 미만이면 확대됨) */
+@media (max-width: 767px) {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+  select,
+  textarea {
+    font-size: 16px;
+  }
+}
+
 ::selection {
   background: var(--trust-primary-soft);
   color: var(--trust-primary-strong);
