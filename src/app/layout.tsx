@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import "@/styles/globals.css";
+import { InstallPrompt } from "@/components/pwa/InstallPrompt";
 import { I18nProvider } from "@/lib/i18n/I18nProvider";
 import { DEFAULT_LOCALE } from "@/lib/i18n/config";
 
@@ -44,7 +45,10 @@ export default function RootLayout({
   return (
     <html lang={DEFAULT_LOCALE}>
       <body>
-        <I18nProvider>{children}</I18nProvider>
+        <I18nProvider>
+          <InstallPrompt />
+          {children}
+        </I18nProvider>
       </body>
     </html>
   );
