@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { ShellLayout } from "@/components/layout/ShellLayout";
 import type { SidebarNavSection } from "@/components/layout/SidebarNav";
-import { ADMIN_NAV, ADMIN_NAV_ROLES } from "@/components/layout/adminNav";
+import { ADMIN_NAV_ROLES, getAdminNavSections } from "@/components/layout/adminNav";
 import { CoachShellActions } from "@/components/layout/CoachShellActions";
 import { getVerifiedRolesFromHeaders } from "@/lib/auth/get-user-roles";
 
@@ -40,7 +40,7 @@ export default async function CoachMakerLayout({
   return (
     <ShellLayout
       homeHref={isAdmin ? "/admin" : "/dashboard"}
-      navSections={isAdmin ? ADMIN_NAV : COACH_MAKER_NAV}
+      navSections={isAdmin ? getAdminNavSections(verifiedRoles ?? []) : COACH_MAKER_NAV}
       topbarActions={<CoachShellActions />}
     >
       {children}

@@ -1,11 +1,12 @@
 import type { ReactNode } from "react";
 import { ShellLayout } from "@/components/layout/ShellLayout";
 import type { SidebarNavSection } from "@/components/layout/SidebarNav";
-import { ADMIN_NAV, ADMIN_NAV_ROLES } from "@/components/layout/adminNav";
+import { ADMIN_NAV_ROLES, getAdminNavSections } from "@/components/layout/adminNav";
 import { CoachShellActions } from "@/components/layout/CoachShellActions";
 import { getSession } from "@/lib/auth/getSession";
 import { getUserRoles } from "@/lib/auth/get-user-roles";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import type { UserRole } from "@/types/database";
 
 const PROFILE_NAV: SidebarNavSection[] = [
   {
@@ -31,11 +32,12 @@ export default async function ProfileLayout({
   // 조회 실패/비 admin이면 기본 프로필 네비(기존 동작)로 둔다.
   const session = await getSession();
   let isAdmin = false;
+  let roles: UserRole[] = [];
 
   if (session.user) {
     try {
       const supabase = await createSupabaseServerClient();
-      const roles = await getUserRoles(supabase, session.user.id);
+      roles = await getUserRoles(supabase, session.user.id);
       isAdmin = roles.some((role) => ADMIN_NAV_ROLES.includes(role));
     } catch {
       isAdmin = false;
@@ -45,7 +47,7 @@ export default async function ProfileLayout({
   return (
     <ShellLayout
       homeHref={isAdmin ? "/admin" : "/dashboard"}
-      navSections={isAdmin ? ADMIN_NAV : PROFILE_NAV}
+      navSections={isAdmin ? getAdminNavSections(roles) : PROFILE_NAV}
       topbarActions={<CoachShellActions />}
     >
       {children}

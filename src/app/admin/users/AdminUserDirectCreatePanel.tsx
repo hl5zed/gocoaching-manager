@@ -63,13 +63,24 @@ function isLookupScopeType(scopeType: ScopeType | "") {
   );
 }
 
+/** 범위 유형이 "코치"일 때 드롭다운에 보여줄 코치 선택값 (값은 코치의 회원 ID) */
+export type AdminUserCoachOption = {
+  id: string;
+  label: string;
+};
+
+const MANUAL_SCOPE_ID_VALUE = "__manual__";
+
 function ScopeIdField({
+  coachOptions,
   optionsPayload,
   scopeType,
 }: {
+  coachOptions: AdminUserCoachOption[];
   optionsPayload: AdminUsersOptionsPayload;
   scopeType: ScopeType | "";
 }) {
+  const [selectedCoachValue, setSelectedCoachValue] = useState("");
   const sharedClassName =
     "rounded-control border border-line-base px-3 py-2 font-sans tracking-normal disabled:bg-surface-sunken disabled:text-ink-faint";
 
@@ -133,6 +144,48 @@ function ScopeIdField({
     );
   }
 
+  if (scopeType === "coach" && coachOptions.length > 0) {
+    const isManual = selectedCoachValue === MANUAL_SCOPE_ID_VALUE;
+
+    return (
+      <div className="grid gap-2 lg:col-span-3">
+        <label className="grid gap-2">
+          <span className="text-sm font-medium text-ink-base">권한 범위 (코치)</span>
+          <select
+            className={sharedClassName}
+            name={isManual ? undefined : "scope_id"}
+            onChange={(event) => setSelectedCoachValue(event.currentTarget.value)}
+            required
+            value={selectedCoachValue}
+          >
+            <option value="">기준이 될 코치를 선택하세요</option>
+            {coachOptions.map((option) => (
+              <option key={option.id} value={option.id}>
+                {option.label}
+              </option>
+            ))}
+            <option value={MANUAL_SCOPE_ID_VALUE}>목록에 없음 — 회원 ID 직접 입력</option>
+          </select>
+        </label>
+        {isManual ? (
+          <input
+            aria-label="코치 회원 ID"
+            className={sharedClassName}
+            name="scope_id"
+            placeholder="코치의 회원 ID를 입력하세요. 예: 3f2a9c1e-7b4d-4e21-9a6f-0c8d5e2b1a77"
+            required
+            type="text"
+          />
+        ) : null}
+        <span className="text-xs leading-5 text-ink-faint">
+          선택한 코치를 기준으로 권한이 적용됩니다. 예: 박코치를 고르면 박코치의
+          코칭 관계에 속한 대상만 볼 수 있습니다. 내 관리 범위 안의 코치만
+          표시됩니다.
+        </span>
+      </div>
+    );
+  }
+
   return (
     <label className="grid gap-2 lg:col-span-3">
       <span className="text-sm font-medium text-ink-base">권한 범위 ID</span>
@@ -153,9 +206,12 @@ function ScopeIdField({
 
 export function AdminUserDirectCreatePanel({
   canQuickCreateAffiliations = false,
+  coachOptions = [],
 }: {
   // 최고관리자일 때만 true. 소속 "새로 추가" 기능을 켠다(생성 API가 최고관리자 전용).
   canQuickCreateAffiliations?: boolean;
+  // 범위 유형 "코치" 선택 시 드롭다운 선택값. 비어 있으면 기존 ID 직접 입력 칸을 보여준다.
+  coachOptions?: AdminUserCoachOption[];
 } = {}) {
   const [payload, setPayload] = useState<AdminUsersOptionsPayload | null>(null);
   const [isLoading, setIsLoading] = useState(false);
@@ -409,6 +465,8 @@ export function AdminUserDirectCreatePanel({
                     </span>
                   </label>
                   <ScopeIdField
+                    coachOptions={coachOptions}
+                    key={selectedScopeType}
                     optionsPayload={payload}
                     scopeType={selectedScopeType}
                   />

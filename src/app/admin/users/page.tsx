@@ -720,15 +720,35 @@ export default async function AdminUsersPage({
     updated: firstParam(resolvedSearchParams.profile_updated),
     error: firstParam(resolvedSearchParams.profile_error),
   });
-  const adminUsersResult = await getAdminUsers({
-    authorizedAdmin: admin,
-    q,
-    role,
-    status,
-    page,
-    limit: 50,
-  });
+  const [adminUsersResult, coachUsersResult] = await Promise.all([
+    getAdminUsers({
+      authorizedAdmin: admin,
+      q,
+      role,
+      status,
+      page,
+      limit: 50,
+    }),
+    // 직접 등록 폼의 범위 유형 "코치" 드롭다운용. 관리자 범위로 이미 걸러진 활성 코치 목록.
+    getAdminUsers({
+      authorizedAdmin: admin,
+      q: "",
+      role: "coach",
+      status: "active",
+      page: 1,
+      limit: 100,
+    }),
+  ]);
   const { users, error } = adminUsersResult;
+  const coachOptions = coachUsersResult.users
+    .filter((user) =>
+      user.roles.some((roleItem) => roleItem.role === "coach" && isActiveRole(roleItem)),
+    )
+    .map((user) => {
+      const name = user.full_name || user.display_name || "이름 없음";
+      return { id: user.id, label: user.email ? `${name} (${user.email})` : name };
+    })
+    .sort((a, b) => a.label.localeCompare(b.label, "ko"));
 
   const getUserCountryLabel = (user: AdminUserSummary) => formatCountryValue(user);
   return (
@@ -767,6 +787,7 @@ export default async function AdminUsersPage({
       <div>
         <AdminUserDirectCreatePanel
           canQuickCreateAffiliations={admin.roles.includes("super_admin")}
+          coachOptions={coachOptions}
         />
       </div>
 

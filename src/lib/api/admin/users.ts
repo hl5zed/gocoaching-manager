@@ -724,7 +724,7 @@ async function countScopedUserRole(
 ): Promise<{ count: number; errorMessage: string | null }> {
   const { count, error } = await client
     .from("profiles")
-    .select("id, user_roles!inner(id)", { count: "exact", head: true })
+    .select("id, user_roles!user_roles_profile_id_fkey!inner(id)", { count: "exact", head: true })
     .is("deleted_at", null)
     .eq("user_roles.role", role)
     .eq("user_roles.status", "active")
@@ -1120,7 +1120,7 @@ export async function getAdminUsers({
   const profileSelect =
     role === "all"
       ? "id, auth_user_id, full_name, display_name, email, phone, country_id, region_id, organization_id, church_id, group_id, ministry_position, primary_role, generation_number, status, created_at, updated_at"
-      : "id, auth_user_id, full_name, display_name, email, phone, country_id, region_id, organization_id, church_id, group_id, ministry_position, primary_role, generation_number, status, created_at, updated_at, user_roles!inner(id)";
+      : "id, auth_user_id, full_name, display_name, email, phone, country_id, region_id, organization_id, church_id, group_id, ministry_position, primary_role, generation_number, status, created_at, updated_at, user_roles!user_roles_profile_id_fkey!inner(id)";
 
   let profilesQuery = client
     .from("profiles")
