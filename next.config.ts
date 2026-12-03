@@ -9,7 +9,7 @@ if (process.env.VERCEL === "1" && !process.env.SUPABASE_SERVICE_ROLE_KEY) {
 }
 
 const nextConfig: NextConfig = {
-  allowedDevOrigins: ["127.0.0.1", "localhost", "192.168.1.220"],
+  allowedDevOrigins: ["127.0.0.1", "localhost", "192.168.1.220", "192.168.1.121"],
   poweredByHeader: false,
   compress: true,
   experimental: {

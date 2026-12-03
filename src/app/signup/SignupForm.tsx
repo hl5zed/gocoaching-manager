@@ -38,6 +38,7 @@ const UNIQUE_VIOLATION_CODE = "23505";
 // Mirrors MINISTRY_POSITION_OPTIONS in AdminUserDirectCreatePanel.tsx.
 const MINISTRY_POSITION_OPTIONS = [
   "목사",
+  "사모",
   "선교사",
   "전도사",
   "장로",

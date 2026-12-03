@@ -43,6 +43,7 @@ const ADMIN_LEVEL_ROLES = new Set<UserRole>([
 ]);
 const MINISTRY_POSITION_OPTIONS = [
   "목사",
+  "사모",
   "선교사",
   "전도사",
   "장로",
