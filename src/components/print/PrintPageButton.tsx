@@ -1,5 +1,7 @@
 "use client";
 
+import { useState } from "react";
+import { createPortal } from "react-dom";
 import { Button } from "@/components/ui/Button";
 import {
   getPrintMarginSize,
@@ -26,6 +28,15 @@ function todayText() {
   return `${year}-${month}-${day}`;
 }
 
+/** window.print()를 지원하지 않는 앱 안 브라우저(WebView)인지 판별한다. */
+function isInAppBrowser() {
+  const ua = navigator.userAgent;
+
+  return /KAKAOTALK|NAVER\(inapp|Instagram|FBAN|FBAV|Line\/|DaumApps|everytimeApp|; wv\)/i.test(
+    ua,
+  );
+}
+
 function sanitizeFileName(value: string | undefined) {
   const fallback = `moksilgi-report-${todayText()}`;
   const normalized = value
@@ -47,8 +58,11 @@ export function PrintPageButton({
   title,
 }: PrintPageButtonProps) {
   const resolvedPrintOptions = normalizePrintOptions(printOptions);
-  const printMargin = pageMargin ?? getPrintMarginSize(resolvedPrintOptions.margin);
+  const printMargin =
+    pageMargin ?? getPrintMarginSize(resolvedPrintOptions.margin);
   const pageSize = `A4 ${resolvedPrintOptions.orientation}`;
+  const [noticeOpen, setNoticeOpen] = useState(false);
+  const [copied, setCopied] = useState(false);
 
   function handlePrint() {
     if (typeof window === "undefined") {
@@ -69,15 +83,57 @@ export function PrintPageButton({
       window.removeEventListener("afterprint", restoreTitle);
     };
 
+    setNoticeOpen(false);
+    setCopied(false);
+
+    // 카카오톡·네이버 등 앱 안 브라우저(WebView)는 window.print()가 아무 동작도 하지 않는다.
+    if (isInAppBrowser()) {
+      setNoticeOpen(true);
+      return;
+    }
+
     // Browsers that use document.title for "Save as PDF" will suggest this
     // filename, but users may still need to edit it depending on the browser/OS.
     document.title = nextTitle;
     window.addEventListener("afterprint", restoreTitle, { once: true });
 
-    window.setTimeout(() => {
+    let printStarted = false;
+    const markStarted = () => {
+      printStarted = true;
+    };
+    const printQuery = window.matchMedia("print");
+    window.addEventListener("beforeprint", markStarted, { once: true });
+    printQuery.addEventListener("change", markStarted, { once: true });
+
+    // 모바일 브라우저는 클릭(사용자 동작)과 같은 호출 흐름에서만 인쇄를 허용하므로
+    // setTimeout 없이 바로 호출한다.
+    try {
       window.print();
-      window.setTimeout(restoreTitle, 15000);
-    }, 0);
+    } catch {
+      printStarted = false;
+    }
+
+    window.setTimeout(() => {
+      window.removeEventListener("beforeprint", markStarted);
+      printQuery.removeEventListener("change", markStarted);
+
+      // 홈 화면 앱(PWA) 등 인쇄 창이 열리지 않은 환경이면 안내를 띄운다.
+      if (!printStarted) {
+        restoreTitle();
+        setNoticeOpen(true);
+      }
+    }, 1500);
+    window.setTimeout(restoreTitle, 15000);
+  }
+
+  async function handleCopyUrl() {
+    try {
+      await navigator.clipboard.writeText(window.location.href);
+      setCopied(true);
+    } catch {
+      setCopied(false);
+      window.prompt("아래 주소를 복사해 주세요.", window.location.href);
+    }
   }
 
   return (
@@ -90,6 +146,40 @@ export function PrintPageButton({
       >
         {label}
       </Button>
+      {/* 부모의 fixed/z-index 쌓임 맥락에 갇히지 않도록 body로 portal 렌더링 */}
+      {noticeOpen
+        ? createPortal(
+            <div
+              aria-labelledby="print-unsupported-title"
+              aria-modal="true"
+              className="print-hidden fixed inset-0 z-[60] flex items-end justify-center bg-black/40 px-4 pb-[calc(1rem+env(safe-area-inset-bottom))] sm:items-center"
+              role="alertdialog"
+            >
+              <div className="w-full max-w-sm rounded-card border border-line-base bg-surface-card p-5 text-left text-ink-base shadow-overlay">
+                <p
+                  className="text-base font-semibold text-ink-strong"
+                  id="print-unsupported-title"
+                >
+                  이 화면에서는 인쇄 창을 열 수 없어요
+                </p>
+                <p className="mt-2 text-sm leading-relaxed text-ink-muted">
+                  홈 화면 앱이나 카카오톡·네이버 등 앱 안에서 연 화면은 인쇄(PDF
+                  저장)를 지원하지 않습니다. 주소를 복사해 Safari 또는 Chrome
+                  브라우저에서 열고 다시 출력해 주세요.
+                </p>
+                <div className="mt-4 flex flex-wrap justify-end gap-2">
+                  <Button onClick={() => setNoticeOpen(false)} variant="ghost">
+                    닫기
+                  </Button>
+                  <Button onClick={handleCopyUrl} variant="primary">
+                    {copied ? "주소 복사됨" : "주소 복사"}
+                  </Button>
+                </div>
+              </div>
+            </div>,
+            document.body,
+          )
+        : null}
       <style jsx global>{`
         .print-only {
           display: none;
