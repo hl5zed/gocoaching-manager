@@ -783,7 +783,7 @@ function CareNeededTable({
         </thead>
         <tbody className="divide-y divide-line-soft">
           {careRows.map(({ assessment, row }) => (
-            <tr className="align-top hover:bg-surface-sunken/70" key={row.profile_id}>
+            <tr className="align-top hover:bg-surface-sunken/70" key={row.plan_id}>
               <td className="px-3 py-3">
                 <p className="font-medium text-ink-strong">{profileName(row)}</p>
                 <p className="mt-1 text-xs text-ink-faint">{displayText(row.email)}</p>

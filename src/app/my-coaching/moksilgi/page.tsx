@@ -3,6 +3,7 @@ import { redirect } from "next/navigation";
 import type { ReactNode } from "react";
 import { ConfirmSubmitButton } from "@/components/ConfirmSubmitButton";
 import { MoksilgiAreaCard } from "@/components/coachee/MoksilgiAreaCard";
+import { MoksilgiMonthlyAreaSaveButton } from "@/components/coachee/MoksilgiMonthlyRecordForm";
 import { MoksilgiPastePanel } from "@/components/coachee/MoksilgiPastePanel";
 import { MoksilgiPrintSummary } from "@/components/coachee/MoksilgiPrintSummary";
 import {
@@ -362,22 +363,85 @@ function formString(formData: FormData, name: string) {
   return typeof value === "string" ? value.trim() : "";
 }
 
-async function saveDetailGoalAction(formData: FormData) {
+// 한 영역의 세부 목표 입력칸들이 영역 하단의 저장 폼 하나로 제출되므로, 목표별로 이름을 구분한다.
+const NEW_DETAIL_GOAL_KEY = "new";
+
+function areaFormId(areaId: string) {
+  return `moksilgi-area-form-${areaId}`;
+}
+
+function detailGoalFieldPrefix(goalKey: string) {
+  return `goal_${goalKey}__`;
+}
+
+const DETAIL_GOAL_CONTENT_FIELDS = [
+  "detail_title",
+  "detail_description",
+  "annual_target",
+  "monthly_target",
+  "unit",
+  "strategy_1",
+  "strategy_2",
+  "strategy_3",
+] as const;
+
+async function saveAreaDetailGoalsAction(formData: FormData) {
   "use server";
 
+  const planId = formString(formData, "plan_id");
   const areaId = formString(formData, "area_id");
-  const detailGoalId = formString(formData, "detail_goal_id");
-  // 새 세부 목표는 저장 후 비어 있는 추가 입력칸으로, 기존 목표는 그 목표 위치로 이동한다.
-  const anchorId = detailGoalId
-    ? goalAnchorId(detailGoalId)
-    : newGoalAnchorId(areaId);
-  const result = await saveMyMoksilgiDetailGoal(formData);
+  const goalKeys = [
+    ...new Set(
+      formData
+        .getAll("goal_keys")
+        .filter((value): value is string => typeof value === "string" && value.length > 0),
+    ),
+  ];
 
-  if (!result.ok) {
-    redirect(detailGoalRedirectUrl("error", "detail", areaId, anchorId));
+  let attemptedCount = 0;
+  let failedCount = 0;
+  // 기존 세부 목표 저장 로직을 목표마다 순서대로 그대로 사용한다.
+  for (const goalKey of goalKeys) {
+    const prefix = detailGoalFieldPrefix(goalKey);
+    const goalFormData = new FormData();
+    goalFormData.set("plan_id", planId);
+    goalFormData.set("area_id", areaId);
+    goalFormData.set("detail_goal_id", goalKey === NEW_DETAIL_GOAL_KEY ? "" : goalKey);
+    for (const [key, value] of formData.entries()) {
+      if (key.startsWith(prefix)) {
+        goalFormData.append(key.slice(prefix.length), value);
+      }
+    }
+
+    // "세부 목표 추가" 칸을 비워 두었다면 새 목표를 만들지 않는다.
+    if (
+      goalKey === NEW_DETAIL_GOAL_KEY &&
+      DETAIL_GOAL_CONTENT_FIELDS.every((field) => formString(goalFormData, field) === "")
+    ) {
+      continue;
+    }
+
+    attemptedCount += 1;
+    const result = await saveMyMoksilgiDetailGoal(goalFormData);
+    if (!result.ok) {
+      failedCount += 1;
+    }
   }
 
-  redirect(detailGoalRedirectUrl("saved", "detail", areaId, anchorId));
+  const base = `/my-coaching/moksilgi?area=${encodeURIComponent(areaId)}`;
+  const anchor = `#${encodeURIComponent(areaAnchorId(areaId))}`;
+
+  if (attemptedCount === 0) {
+    redirect(`${base}&error=detail-empty${anchor}`);
+  }
+
+  if (failedCount > 0) {
+    redirect(
+      `${base}&error=detail&failed=${failedCount}&total=${attemptedCount}${anchor}`,
+    );
+  }
+
+  redirect(`${base}&saved=detail${anchor}`);
 }
 
 async function deleteDetailGoalAction(formData: FormData) {
@@ -438,6 +502,7 @@ function TextInput({
   inputMode,
   title,
   list,
+  form,
 }: {
   label: ReactNode;
   name: string;
@@ -451,6 +516,7 @@ function TextInput({
   inputMode?: "numeric" | "decimal" | "text";
   title?: string;
   list?: string;
+  form?: string;
 }) {
   return (
     <label className="block">
@@ -458,6 +524,7 @@ function TextInput({
       <input
         className={INPUT_CLASS}
         defaultValue={fieldValue(value)}
+        form={form}
         maxLength={maxLength}
         name={name}
         placeholder={placeholder}
@@ -481,12 +548,14 @@ function TextArea({
   value,
   maxLength,
   rows = 4,
+  form,
 }: {
   label: ReactNode;
   name: string;
   value?: string | null;
   maxLength?: number;
   rows?: number;
+  form?: string;
 }) {
   return (
     <label className="block">
@@ -494,6 +563,7 @@ function TextArea({
       <textarea
         className={INPUT_CLASS}
         defaultValue={value ?? ""}
+        form={form}
         maxLength={maxLength}
         name={name}
         rows={rows}
@@ -643,34 +713,35 @@ function PlanForm({
   );
 }
 
+// 입력칸만 그린다. 실제 제출은 영역 하단의 "이 영역 모두 저장" 폼(form 속성으로 연결)이 한 번에 처리한다.
 function DetailGoalForm({
-  planId,
   area,
   detailGoal,
 }: {
-  planId: string;
   area: MoksilgiGoalArea;
   detailGoal?: MoksilgiDetailGoal;
 }) {
   const strategies = detailGoal ? strategiesFromGoal(detailGoal) : [];
   const unitListId = `moksilgi-unit-options-${detailGoal?.id ?? `new-${area.id}`}`;
+  const formId = areaFormId(area.id);
+  const goalKey = detailGoal?.id ?? NEW_DETAIL_GOAL_KEY;
+  const prefix = detailGoalFieldPrefix(goalKey);
 
   return (
-    <form action={saveDetailGoalAction} className="mt-4 grid gap-4 rounded-card border border-line-base bg-surface-card p-4">
-      <input name="plan_id" type="hidden" value={planId} />
-      <input name="area_id" type="hidden" value={area.id} />
-      <input name="detail_goal_id" type="hidden" value={detailGoal?.id ?? ""} />
-      <TextInput label={<I18nText k="myCoaching.moksilgi.detailGoal.title" fallback="세부 목표 제목" />} maxLength={300} name="detail_title" value={detailGoal?.title} />
-      <TextArea label={<I18nText k="myCoaching.moksilgi.detailGoal.description" fallback="세부 목표 설명" />} maxLength={3000} name="detail_description" rows={3} value={detailGoal?.description} />
+    <div className="mt-4 grid gap-4 rounded-card border border-line-base bg-surface-card p-4">
+      <input form={formId} name="goal_keys" type="hidden" value={goalKey} />
+      <TextInput form={formId} label={<I18nText k="myCoaching.moksilgi.detailGoal.title" fallback="세부 목표 제목" />} maxLength={300} name={`${prefix}detail_title`} value={detailGoal?.title} />
+      <TextArea form={formId} label={<I18nText k="myCoaching.moksilgi.detailGoal.description" fallback="세부 목표 설명" />} maxLength={3000} name={`${prefix}detail_description`} rows={3} value={detailGoal?.description} />
       <div className="grid gap-4 sm:grid-cols-3">
-        <TextInput label={<I18nText k="myCoaching.moksilgi.detailGoal.yearlyTarget" fallback="기간 목표량" />} name="annual_target" type="number" value={detailGoal?.annual_target} />
-        <TextInput label={<I18nText k="myCoaching.moksilgi.detailGoal.monthlyTarget" fallback="월 목표량" />} name="monthly_target" placeholder="0.0" step="0.1" type="number" value={detailGoal?.monthly_target} />
+        <TextInput form={formId} label={<I18nText k="myCoaching.moksilgi.detailGoal.yearlyTarget" fallback="기간 목표량" />} name={`${prefix}annual_target`} type="number" value={detailGoal?.annual_target} />
+        <TextInput form={formId} label={<I18nText k="myCoaching.moksilgi.detailGoal.monthlyTarget" fallback="월 목표량" />} name={`${prefix}monthly_target`} placeholder="0.0" step="0.1" type="number" value={detailGoal?.monthly_target} />
         <TextInput
+          form={formId}
           helpText="목록에서 고르거나 직접 입력하세요."
           label={<I18nText k="myCoaching.moksilgi.detailGoal.unit" fallback="단위" />}
           list={unitListId}
           maxLength={40}
-          name="unit"
+          name={`${prefix}unit`}
           value={detailGoal?.unit}
         />
         <datalist id={unitListId}>
@@ -686,7 +757,8 @@ function DetailGoalForm({
         <select
           className={INPUT_CLASS}
           defaultValue={detailGoal?.measurement_type ?? "monthly_number"}
-          name="measurement_type"
+          form={formId}
+          name={`${prefix}measurement_type`}
         >
           {MEASUREMENT_OPTIONS.map((option) => (
             <option key={option.value} value={option.value}>
@@ -698,23 +770,16 @@ function DetailGoalForm({
       <div className="grid gap-4 md:grid-cols-3">
         {[1, 2, 3].map((index) => (
           <TextInput
+            form={formId}
             key={index}
             label={<I18nText k={`myCoaching.moksilgi.detailGoal.actionStrategy${index}`} fallback={`실행전략 ${index}`} />}
             maxLength={1000}
-            name={`strategy_${index}`}
+            name={`${prefix}strategy_${index}`}
             value={strategies[index - 1] ?? ""}
           />
         ))}
       </div>
-      <div className="space-y-2 border-t border-line-soft pt-3">
-        <p className="text-xs text-ink-muted">
-          세부 목표는 하단의 &quot;기본 정보 저장&quot;이 아닌, 이 &quot;세부 목표 저장&quot; 버튼으로 저장됩니다.
-        </p>
-        <Button className="w-full sm:w-fit" type="submit" variant="primary">
-          <I18nText k="myCoaching.moksilgi.saveDetailGoal" fallback="세부 목표 저장" />
-        </Button>
-      </div>
-    </form>
+    </div>
   );
 }
 
@@ -733,6 +798,8 @@ export default async function MyMoksilgiPage({
   const saved = normalizeMessage(resolvedSearchParams.saved);
   const error = normalizeMessage(resolvedSearchParams.error);
   const openAreaId = normalizeMessage(resolvedSearchParams.area);
+  const detailSaveFailed = Number(normalizeMessage(resolvedSearchParams.failed)) || 0;
+  const detailSaveTotal = Number(normalizeMessage(resolvedSearchParams.total)) || 0;
   // "완료" 링크가 항상 현재 URL과 달라 페이지를 새로 불러오도록(=영역 카드가 닫히도록) 렌더 시각을 붙인다.
   const closeToken = String(Date.now());
 
@@ -1007,15 +1074,20 @@ export default async function MyMoksilgiPage({
                         {isOpenArea && (saved === "detail" || saved === "detail-delete") ? (
                           <p className="rounded-control border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-700">
                             {saved === "detail"
-                              ? "세부 목표가 저장되었습니다. 이어서 다음 세부 목표를 입력하거나, 다 입력했으면 아래 \"완료\"를 누르세요."
+                              ? "이 영역의 세부 목표가 모두 저장되었습니다. 더 고칠 내용이 없으면 아래 \"완료\"를 누르세요."
                               : "세부 목표가 삭제되었습니다."}
                           </p>
                         ) : null}
-                        {isOpenArea && (error === "detail" || error === "detail-delete") ? (
+                        {isOpenArea &&
+                        (error === "detail" || error === "detail-empty" || error === "detail-delete") ? (
                           <p className="rounded-control border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
                             {error === "detail"
-                              ? "세부 목표를 저장하지 못했습니다. 입력 내용을 확인한 뒤 다시 시도하세요."
-                              : "세부 목표를 삭제하지 못했습니다. 다시 시도하세요."}
+                              ? detailSaveFailed > 0 && detailSaveTotal > 0
+                                ? `세부 목표 ${detailSaveTotal}개 중 ${detailSaveFailed}개를 저장하지 못했습니다. 제목이 비어 있지 않은지 등 입력 내용을 확인한 뒤 다시 저장하세요.`
+                                : "세부 목표를 저장하지 못했습니다. 입력 내용을 확인한 뒤 다시 시도하세요."
+                              : error === "detail-empty"
+                                ? "저장할 세부 목표 내용이 없습니다."
+                                : "세부 목표를 삭제하지 못했습니다. 다시 시도하세요."}
                           </p>
                         ) : null}
                         {detailGoals.length > 0 ? (
@@ -1074,7 +1146,7 @@ export default async function MyMoksilgiPage({
                                     <dd>{displayValue(goal.unit)}</dd>
                                   </div>
                                 </dl>
-                                <DetailGoalForm area={area} detailGoal={goal} planId={plan.id} />
+                                <DetailGoalForm area={area} detailGoal={goal} />
                               </div>
                             ))}
                           </div>
@@ -1090,20 +1162,27 @@ export default async function MyMoksilgiPage({
                               세부 목표 추가
                             </p>
                           ) : null}
-                          <DetailGoalForm area={area} planId={plan.id} />
+                          <DetailGoalForm area={area} />
                         </div>
 
-                        <div className="flex flex-wrap items-center justify-end gap-3 border-t border-line-soft pt-3">
+                        <form
+                          action={saveAreaDetailGoalsAction}
+                          className="flex flex-wrap items-center justify-end gap-3 border-t border-line-soft pt-3"
+                          id={areaFormId(area.id)}
+                        >
+                          <input name="plan_id" type="hidden" value={plan.id} />
+                          <input name="area_id" type="hidden" value={area.id} />
                           <p className="text-xs text-ink-muted">
-                            저장하지 않은 입력 내용은 &quot;완료&quot;를 누르면 사라집니다.
+                            이 영역의 세부 목표를 한 번에 저장합니다. &quot;세부 목표 추가&quot; 칸에 입력한 내용도 함께 저장됩니다. 저장하지 않은 입력 내용은 &quot;완료&quot;를 누르면 사라집니다.
                           </p>
+                          <MoksilgiMonthlyAreaSaveButton />
                           <a
                             className="inline-flex items-center justify-center rounded-control border border-line-base bg-surface-card px-4 py-2 text-sm font-medium text-ink-base hover:bg-surface-app"
                             href={`/my-coaching/moksilgi?closed=${closeToken}#${areaAnchorId(area.id)}`}
                           >
                             완료
                           </a>
-                        </div>
+                        </form>
                       </MoksilgiAreaCard>
                       </div>
                     );
