@@ -98,7 +98,7 @@ function ScopeIdField({
         <span className="text-xs leading-5 text-ink-faint">
           이 역할의 권한을 구체적으로 어디에 적용할지 정하는 칸입니다. 예: 권한
           범위 유형을 &quot;기관&quot;으로 고르면 여기서 어느 기관인지 선택합니다.
-          선택한 범위 안의 회원과 기록만 볼 수 있습니다.
+          관리자 역할은 선택한 범위 안의 회원만 볼 수 있습니다.
         </span>
       </label>
     );
@@ -138,8 +138,8 @@ function ScopeIdField({
           ))}
         </select>
         <span className="text-xs leading-5 text-ink-faint">
-          이 역할의 권한이 적용될 대상입니다. 선택한 범위 안의 회원과 기록만 볼 수
-          있으며, 회원 소속 정보와 다를 수 있습니다.
+          이 역할의 권한이 적용될 대상입니다. 관리자 역할은 선택한 범위 안의
+          회원만 볼 수 있으며, 회원 소속 정보와 다를 수 있습니다.
         </span>
       </label>
     );
@@ -179,9 +179,8 @@ function ScopeIdField({
           />
         ) : null}
         <span className="text-xs leading-5 text-ink-faint">
-          선택한 코치를 기준으로 권한이 적용됩니다. 예: 박코치를 고르면 박코치의
-          코칭 관계에 속한 대상만 볼 수 있습니다. 내 관리 범위 안의 코치만
-          표시됩니다.
+          기준이 될 코치를 선택합니다. 실제 코치이 열람 범위는 코칭 관계로
+          정해집니다. 내 관리 범위 안의 코치만 표시됩니다.
         </span>
       </div>
     );
@@ -463,7 +462,20 @@ export function AdminUserDirectCreatePanel({
                     </select>
                     <span className="text-xs leading-5 text-ink-faint">
                       권한이 미치는 단위(국가·기관·교회·그룹 등)를 고릅니다.
+                      관리자 역할은 선택한 범위 안의 회원만 볼 수 있습니다.
                     </span>
+                    {selectedRole === "coachee" ? (
+                      <span className="text-xs leading-5 text-ink-faint">
+                        코칭 대상자는 보통 본인이 속한 교회 또는 그룹을 고릅니다.
+                      </span>
+                    ) : null}
+                    {selectedRole === "coach" ? (
+                      <span className="text-xs leading-5 text-ink-faint">
+                        코치가 어떤 코치이를 볼 수 있는지는 코칭 관계로 정해집니다.
+                        권한 범위는 참고용 소속 범위이며, 등록 후 코칭 관계를
+                        연결하세요.
+                      </span>
+                    ) : null}
                   </label>
                   <ScopeIdField
                     coachOptions={coachOptions}
