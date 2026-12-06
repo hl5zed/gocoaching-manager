@@ -17,6 +17,7 @@ type PostgrestErrorLike = {
 };
 type CoachingRelationshipInsert = InsertDto<"coaching_relationships">;
 type ProfileUpdate = UpdateDto<"profiles">;
+type CoachingRelationshipUpdate = UpdateDto<"coaching_relationships">;
 type InsertedRelationshipId = { id: string };
 
 type AuthRoleScope = {
@@ -115,6 +116,32 @@ function createAssignRelationshipTable(client: ServiceClient) {
           data: InsertedRelationshipId | null;
           error: PostgrestErrorLike | null;
         }>;
+      };
+    };
+  };
+}
+
+function createEndRelationshipTable(client: ServiceClient) {
+  return client.from("coaching_relationships") as unknown as {
+    update: (values: CoachingRelationshipUpdate) => {
+      eq: (
+        column: "id",
+        value: string,
+      ) => {
+        eq: (
+          column: "status",
+          value: string,
+        ) => {
+          is: (
+            column: "deleted_at",
+            value: null,
+          ) => {
+            select: (columns: string) => Promise<{
+              data: InsertedRelationshipId[] | null;
+              error: PostgrestErrorLike | null;
+            }>;
+          };
+        };
       };
     };
   };
@@ -364,6 +391,34 @@ export type AssignResultItem = {
   relationshipId?: string;
   message: string;
 };
+
+export type EndCoachingRelationshipInput = {
+  relationshipId?: unknown;
+};
+
+export type EndCoachingRelationshipResult =
+  | {
+      ok: true;
+      data: {
+        relationshipId: string;
+        endedAt: string;
+      };
+    }
+  | {
+      ok: false;
+      status: 400 | 401 | 403 | 404 | 500;
+      error: {
+        code:
+          | "AUTH_REQUIRED"
+          | "PROFILE_REQUIRED"
+          | "ADMIN_ROLE_REQUIRED"
+          | "SERVICE_CLIENT_UNAVAILABLE"
+          | "INVALID_INPUT"
+          | "RELATIONSHIP_NOT_FOUND"
+          | "END_FAILED";
+        message: string;
+      };
+    };
 
 export type AssignCoachingGenealogyResult =
   | {
@@ -1467,11 +1522,14 @@ async function loadAssignLookupData(client: ServiceClient): Promise<{
 async function loadAssignData({
   accessScopes,
   activeRelationships,
+  candidateRelationships = activeRelationships,
   client,
   filters,
 }: {
   accessScopes: AuthRoleScope[];
   activeRelationships: RelationshipRow[];
+  /** 코치/코치이 후보의 담당 코치·배정 상태 계산용. 코치 선택 필터와 무관한 전체 관계 */
+  candidateRelationships?: RelationshipRow[];
   client: ServiceClient;
   filters: GenealogyFilters;
 }): Promise<GenealogyAssignData> {
@@ -1530,7 +1588,7 @@ async function loadAssignData({
 
   const rawCandidates = scopedProfiles.map((profile) =>
     candidateFromProfile({
-      activeRelationships,
+      activeRelationships: candidateRelationships,
       countryMap,
       organizationMap,
       churchMap,
@@ -1962,6 +2020,198 @@ export async function assignCoachingGenealogy(
   }
 }
 
+export async function endCoachingRelationship(
+  input: EndCoachingRelationshipInput,
+): Promise<EndCoachingRelationshipResult> {
+  const access = await resolveGenealogyAccess();
+
+  if (!access.ok) {
+    return {
+      ok: false,
+      status: access.status,
+      error: {
+        code: access.code,
+        message: access.message,
+      },
+    };
+  }
+
+  const relationshipId = normalizeAssignId(input.relationshipId);
+
+  if (!relationshipId) {
+    return {
+      ok: false,
+      status: 400,
+      error: {
+        code: "INVALID_INPUT",
+        message: "종료할 코칭 관계를 선택해 주세요.",
+      },
+    };
+  }
+
+  const { client, error: clientError } = createSupabaseServiceClient();
+
+  if (!client) {
+    return {
+      ok: false,
+      status: 500,
+      error: {
+        code: "SERVICE_CLIENT_UNAVAILABLE",
+        message:
+          clientError ?? "관계 종료를 위한 서버 설정이 준비되지 않았습니다.",
+      },
+    };
+  }
+
+  try {
+    const { data: relationshipData, error: relationshipError } = await client
+      .from("coaching_relationships")
+      .select(
+        "id, coach_profile_id, coachee_profile_id, status, scope_type, scope_id, created_at, updated_at",
+      )
+      .eq("id", relationshipId)
+      .is("deleted_at", null)
+      .maybeSingle();
+
+    if (relationshipError) {
+      console.error("[COACHING_GENEALOGY_END_LOOKUP_FAILED]", {
+        message: relationshipError.message,
+      });
+      return {
+        ok: false,
+        status: 500,
+        error: {
+          code: "END_FAILED",
+          message: "코칭 관계를 확인하지 못했습니다.",
+        },
+      };
+    }
+
+    const relationship = relationshipData as RelationshipRow | null;
+
+    if (!relationship) {
+      return {
+        ok: false,
+        status: 404,
+        error: {
+          code: "RELATIONSHIP_NOT_FOUND",
+          message: "코칭 관계를 찾을 수 없습니다.",
+        },
+      };
+    }
+
+    if (relationship.status !== "active") {
+      return {
+        ok: false,
+        status: 400,
+        error: {
+          code: "INVALID_INPUT",
+          message: "활성 상태의 코칭 관계만 종료할 수 있습니다.",
+        },
+      };
+    }
+
+    const { data: profileData, error: profileError } = await client
+      .from("profiles")
+      .select(
+        "id, email, full_name, display_name, primary_role, ministry_position, status, country_id, region_id, organization_id, church_id, generation_number",
+      )
+      .in("id", [relationship.coach_profile_id, relationship.coachee_profile_id])
+      .is("deleted_at", null);
+
+    if (profileError) {
+      console.error("[COACHING_GENEALOGY_END_PROFILE_LOOKUP_FAILED]", {
+        message: profileError.message,
+      });
+      return {
+        ok: false,
+        status: 500,
+        error: {
+          code: "END_FAILED",
+          message: "관계 대상 정보를 확인하지 못했습니다.",
+        },
+      };
+    }
+
+    const profiles = (profileData ?? []) as ProfileRow[];
+    const coach = profiles.find(
+      (profile) => profile.id === relationship.coach_profile_id,
+    );
+    const coachee = profiles.find(
+      (profile) => profile.id === relationship.coachee_profile_id,
+    );
+
+    if (!relationshipMatchesScope(relationship, coach, coachee, access.scopes)) {
+      return {
+        ok: false,
+        status: 403,
+        error: {
+          code: "ADMIN_ROLE_REQUIRED",
+          message: "관리 범위 밖의 코칭 관계는 종료할 수 없습니다.",
+        },
+      };
+    }
+
+    const endedAt = new Date().toISOString();
+    const { data: updatedRows, error: updateError } =
+      await createEndRelationshipTable(client)
+        .update({
+          status: "ended",
+          ended_at: endedAt,
+          updated_at: endedAt,
+        })
+        .eq("id", relationship.id)
+        .eq("status", "active")
+        .is("deleted_at", null)
+        .select("id");
+
+    if (updateError) {
+      console.error("[COACHING_GENEALOGY_END_UPDATE_FAILED]", {
+        message: updateError.message,
+      });
+      return {
+        ok: false,
+        status: 500,
+        error: {
+          code: "END_FAILED",
+          message: "코칭 관계를 종료하지 못했습니다.",
+        },
+      };
+    }
+
+    if (!updatedRows || updatedRows.length === 0) {
+      return {
+        ok: false,
+        status: 400,
+        error: {
+          code: "INVALID_INPUT",
+          message: "이미 종료되었거나 변경된 코칭 관계입니다.",
+        },
+      };
+    }
+
+    return {
+      ok: true,
+      data: {
+        relationshipId: relationship.id,
+        endedAt,
+      },
+    };
+  } catch (error) {
+    console.error("[COACHING_GENEALOGY_END_UNEXPECTED_ERROR]", {
+      message: error instanceof Error ? error.message : "Unknown error",
+    });
+    return {
+      ok: false,
+      status: 500,
+      error: {
+        code: "END_FAILED",
+        message: "관계 종료 처리 중 오류가 발생했습니다.",
+      },
+    };
+  }
+}
+
 export async function getAdminCoachingGenealogy(
   filters: GenealogyFilters,
   perf?: GenealogyPerformanceLogger,
@@ -2035,9 +2285,44 @@ export async function getAdminCoachingGenealogy(
     }
 
     const relationships = (relationshipData ?? []) as RelationshipRow[];
+    let candidateRelationships: RelationshipRow[] = relationships;
+
+    // 코치를 선택하면 위 조회가 그 코치의 관계로 좁혀지므로,
+    // 다른 코치가 담당하는 코치이가 "미배정"으로 보이지 않도록 후보 계산용 관계는 따로 조회한다.
+    if (filters.coachProfileId) {
+      const { data: allRelationshipData, error: allRelationshipError } =
+        await applyRelationshipScopeFilter(
+          client
+            .from("coaching_relationships")
+            .select(
+              "id, coach_profile_id, coachee_profile_id, status, scope_type, scope_id, created_at, updated_at",
+            )
+            .eq("status", filters.status)
+            .is("deleted_at", null),
+          access.scopes,
+        );
+
+      if (allRelationshipError) {
+        console.error("[COACHING_GENEALOGY_CANDIDATE_RELATIONSHIP_QUERY_FAILED]", {
+          message: allRelationshipError.message,
+        });
+        return {
+          ok: false,
+          status: 500,
+          error: {
+            code: "GENEALOGY_QUERY_FAILED",
+            message: "코칭 계보 관계 데이터를 불러오지 못했습니다.",
+          },
+        };
+      }
+
+      candidateRelationships = (allRelationshipData ?? []) as RelationshipRow[];
+    }
+
     const assignData = await loadAssignData({
       accessScopes: access.scopes,
       activeRelationships: relationships,
+      candidateRelationships,
       client,
       filters,
     });

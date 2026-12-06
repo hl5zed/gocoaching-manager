@@ -6,6 +6,7 @@ import type {
   AssignCandidate,
   AssignCoachingGenealogyResult,
   CoachingGenealogyData,
+  EndCoachingRelationshipResult,
 } from "@/lib/api/admin/coaching-genealogy";
 
 type AssignPanelProps = {
@@ -143,6 +144,11 @@ export function GenealogyAssignPanel({ data }: AssignPanelProps) {
   const [message, setMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [lastResult, setLastResult] = useState<AssignSuccessData | null>(null);
+  const [endingRelationshipId, setEndingRelationshipId] = useState<string | null>(
+    null,
+  );
+  const [endMessage, setEndMessage] = useState<string | null>(null);
+  const [endErrorMessage, setEndErrorMessage] = useState<string | null>(null);
 
   const selectedCoach =
     data.assignData.coaches.find((coach) => coach.profileId === selectedCoachId) ??
@@ -155,6 +161,34 @@ export function GenealogyAssignPanel({ data }: AssignPanelProps) {
   const selectableCoachees = data.assignData.coachees.filter(
     (coachee) => coachee.profileId !== selectedCoachId,
   );
+  const hasGenerationInput =
+    generationMode === "custom"
+      ? customGeneration.trim().length > 0
+      : generationMode === "option"
+        ? generationOption.trim().length > 0
+        : false;
+
+  // 선택해도 실제로 바뀌는 것이 없는 코치이는 선택할 수 없게 막고 이유를 보여 준다.
+  function getCoacheeBlockReason(coachee: AssignCandidate) {
+    if (coachee.assignmentStatus === "assigned") {
+      return "다른 코치 담당 — 먼저 관계를 종료하세요";
+    }
+
+    if (
+      coachee.assignmentStatus === "assigned_to_selected_coach" &&
+      !hasGenerationInput
+    ) {
+      return "이미 배정됨 — 세대만 바꾸려면 세대를 지정하세요";
+    }
+
+    return null;
+  }
+
+  const effectiveSelectedCoacheeIds = selectedCoacheeIds.filter((id) => {
+    const coachee = selectableCoachees.find((item) => item.profileId === id);
+
+    return coachee ? getCoacheeBlockReason(coachee) === null : false;
+  });
 
   function updateQuery(key: string, value: string) {
     const params = new URLSearchParams(searchParams.toString());
@@ -218,7 +252,7 @@ export function GenealogyAssignPanel({ data }: AssignPanelProps) {
       return;
     }
 
-    if (selectedCoacheeIds.length === 0) {
+    if (effectiveSelectedCoacheeIds.length === 0) {
       setErrorMessage("배정할 코치이를 선택해 주세요.");
       return;
     }
@@ -237,7 +271,7 @@ export function GenealogyAssignPanel({ data }: AssignPanelProps) {
         const response = await fetch("/api/admin/coaching-genealogy/assign", {
           body: JSON.stringify({
             coachProfileId: selectedCoachId,
-            coacheeProfileIds: selectedCoacheeIds,
+            coacheeProfileIds: effectiveSelectedCoacheeIds,
             generationNumber,
             scopeId: scope.scopeId,
             scopeType: scope.scopeType,
@@ -256,10 +290,41 @@ export function GenealogyAssignPanel({ data }: AssignPanelProps) {
           return;
         }
 
-        const { created, skipped, updatedGenerations } = result.data;
+        const { created, errors, skipped, updatedGenerations } = result.data;
+        const updatedIds = new Set(updatedGenerations.map((item) => item.profileId));
+        const statusById = new Map(
+          data.assignData.coachees.map((item) => [
+            item.profileId,
+            item.assignmentStatus,
+          ]),
+        );
+        const skippedOtherCoach = skipped.filter(
+          (item) => statusById.get(item.coacheeProfileId) === "assigned",
+        ).length;
+        const alreadyAssignedUnchanged = skipped.filter(
+          (item) =>
+            statusById.get(item.coacheeProfileId) !== "assigned" &&
+            !updatedIds.has(item.coacheeProfileId),
+        ).length;
+        const resultParts = [
+          created.length > 0 ? `새로 배정 ${created.length}명` : null,
+          updatedGenerations.length > 0
+            ? `세대 변경 ${updatedGenerations.length}명`
+            : null,
+          alreadyAssignedUnchanged > 0
+            ? `이미 배정되어 변경 없음 ${alreadyAssignedUnchanged}명`
+            : null,
+          skippedOtherCoach > 0
+            ? `다른 코치 담당으로 제외 ${skippedOtherCoach}명`
+            : null,
+          errors.length > 0 ? `오류 ${errors.length}건` : null,
+        ].filter((part): part is string => part !== null);
+
         setLastResult(result.data);
         setMessage(
-          `배정 처리 완료: 생성 ${created.length}건, 세대 변경 ${updatedGenerations.length}건, 건너뜀 ${skipped.length}건`,
+          resultParts.length > 0
+            ? `배정 처리 완료: ${resultParts.join(" · ")}`
+            : "배정 처리 완료: 변경된 내용이 없습니다.",
         );
         setSelectedCoacheeIds([]);
         router.refresh();
@@ -268,6 +333,51 @@ export function GenealogyAssignPanel({ data }: AssignPanelProps) {
         setErrorMessage("배정 처리 중 오류가 발생했습니다.");
       }
     });
+  }
+
+  async function handleEndRelationship(
+    relationshipId: string,
+    coachLabel: string,
+    coacheeLabel: string,
+  ) {
+    setEndMessage(null);
+    setEndErrorMessage(null);
+
+    const confirmed = window.confirm(
+      `${coachLabel} 코치와 ${coacheeLabel} 코치이의 코칭 관계를 종료할까요?\n\n종료하면 코치는 이 코치이의 기록을 더 이상 볼 수 없습니다. 세대 값은 바뀌지 않습니다.`,
+    );
+
+    if (!confirmed) {
+      return;
+    }
+
+    setEndingRelationshipId(relationshipId);
+
+    try {
+      const response = await fetch("/api/admin/coaching-genealogy/end", {
+        body: JSON.stringify({ relationshipId }),
+        headers: { "Content-Type": "application/json" },
+        method: "POST",
+      });
+      const result = (await response.json()) as EndCoachingRelationshipResult;
+
+      if (!response.ok || !result.ok) {
+        setEndErrorMessage(
+          result.ok ? "관계 종료 중 오류가 발생했습니다." : result.error.message,
+        );
+        return;
+      }
+
+      setEndMessage(
+        `${coachLabel} 코치와 ${coacheeLabel} 코치이의 코칭 관계를 종료했습니다.`,
+      );
+      router.refresh();
+    } catch (error) {
+      console.error("[GENEALOGY_END_REQUEST_FAILED]", error);
+      setEndErrorMessage("관계 종료 중 오류가 발생했습니다.");
+    } finally {
+      setEndingRelationshipId(null);
+    }
   }
 
   return (
@@ -521,14 +631,16 @@ export function GenealogyAssignPanel({ data }: AssignPanelProps) {
                 코치이 선택
               </h3>
               <p className="mt-1 text-sm text-ink-muted">
-                선택됨 {selectedCoacheeIds.length}명 / 후보{" "}
+                선택됨 {effectiveSelectedCoacheeIds.length}명 / 후보{" "}
                 {selectableCoachees.length}명
               </p>
             </div>
             <button
               className="rounded-control bg-navy-900 px-4 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
               disabled={
-                isPending || !selectedCoachId || selectedCoacheeIds.length === 0
+                isPending ||
+                !selectedCoachId ||
+                effectiveSelectedCoacheeIds.length === 0
               }
               onClick={handleAssign}
               type="button"
@@ -557,7 +669,7 @@ export function GenealogyAssignPanel({ data }: AssignPanelProps) {
                 }))}
                 title="세대 변경"
               />
-              <ResultList items={lastResult.skipped} title="건너뜀" />
+              <ResultList items={lastResult.skipped} title="변경 없이 제외됨" />
               <ResultList items={lastResult.errors} title="오류" />
             </div>
           ) : null}
@@ -584,7 +696,11 @@ export function GenealogyAssignPanel({ data }: AssignPanelProps) {
                     <tr key={coachee.profileId}>
                       <td className="px-3 py-3">
                         <input
-                          checked={selectedCoacheeIds.includes(coachee.profileId)}
+                          aria-label={`${coachee.label} 선택`}
+                          checked={effectiveSelectedCoacheeIds.includes(
+                            coachee.profileId,
+                          )}
+                          disabled={getCoacheeBlockReason(coachee) !== null}
                           onChange={() => toggleCoachee(coachee.profileId)}
                           type="checkbox"
                         />
@@ -617,6 +733,11 @@ export function GenealogyAssignPanel({ data }: AssignPanelProps) {
                         >
                           {assignmentStatusLabel(coachee.assignmentStatus)}
                         </span>
+                        {getCoacheeBlockReason(coachee) ? (
+                          <p className="mt-1 text-xs text-ink-faint">
+                            {getCoacheeBlockReason(coachee)}
+                          </p>
+                        ) : null}
                       </td>
                     </tr>
                   ))}
@@ -631,6 +752,16 @@ export function GenealogyAssignPanel({ data }: AssignPanelProps) {
         <h3 className="text-lg font-semibold text-ink-strong">
           현재 배정 관계 목록
         </h3>
+        {endMessage ? (
+          <div className="mt-4 rounded-control border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">
+            {endMessage}
+          </div>
+        ) : null}
+        {endErrorMessage ? (
+          <div className="mt-4 rounded-md border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700">
+            {endErrorMessage}
+          </div>
+        ) : null}
         {data.assignData.relationships.length === 0 ? (
           <p className="mt-4 rounded-md bg-surface-app p-4 text-sm text-ink-muted">
             현재 조건에 해당하는 활성 배정 관계가 없습니다.
@@ -646,6 +777,7 @@ export function GenealogyAssignPanel({ data }: AssignPanelProps) {
                   <th className="px-3 py-3">소속 교회</th>
                   <th className="px-3 py-3">상태</th>
                   <th className="px-3 py-3">생성일</th>
+                  <th className="px-3 py-3">관리</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-line-soft">
@@ -678,6 +810,27 @@ export function GenealogyAssignPanel({ data }: AssignPanelProps) {
                     <td className="px-3 py-3">{relationship.status}</td>
                     <td className="px-3 py-3">
                       {formatDate(relationship.createdAt)}
+                    </td>
+                    <td className="px-3 py-3">
+                      {relationship.status === "active" ? (
+                        <button
+                          aria-label={`${relationship.coachLabel} 코치와 ${relationship.coacheeLabel} 코치이의 코칭 관계 종료`}
+                          className="rounded-control border border-rose-200 px-3 py-1.5 text-xs font-medium text-rose-700 disabled:cursor-not-allowed disabled:opacity-50"
+                          disabled={endingRelationshipId !== null}
+                          onClick={() =>
+                            handleEndRelationship(
+                              relationship.relationshipId,
+                              relationship.coachLabel,
+                              relationship.coacheeLabel,
+                            )
+                          }
+                          type="button"
+                        >
+                          {endingRelationshipId === relationship.relationshipId
+                            ? "종료 중..."
+                            : "관계 종료"}
+                        </button>
+                      ) : null}
                     </td>
                   </tr>
                 ))}
