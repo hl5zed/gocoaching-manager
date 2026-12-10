@@ -34,6 +34,7 @@ const performanceIntentStages = new Set([
   "update_profile",
   "update_role",
   "update_role_status",
+  "update_role_scope",
   "update_status",
 ]);
 const allowedRoles = new Set<UserRole>(USER_ROLES);
@@ -1112,6 +1113,219 @@ async function handleRoleStatusUpdate({
   });
 }
 
+/**
+ * 기존 시스템 역할의 권한 범위(scope_type/scope_id)만 변경한다.
+ * 역할 종류와 활성 상태는 그대로 두며, 역할 추가와 같은 범위 규칙을 적용한다.
+ */
+async function handleRoleScopeUpdate({
+  request,
+  adminClient,
+  adminScope,
+  adminAuthUserId,
+  adminProfileId,
+  formData,
+}: {
+  request: Request;
+  adminClient: AdminClient;
+  adminScope: AdminProfileScopeFilter;
+  adminAuthUserId: string;
+  adminProfileId: string;
+  formData: FormData;
+}) {
+  const profileId = normalizeText(formData.get("profile_id"));
+  const roleId = normalizeText(formData.get("role_id"));
+  const scopeType = normalizeText(formData.get("scope_type"));
+
+  if (profileId.length === 0 || roleId.length === 0) {
+    return getAdminUsersRedirectWithMessage(request, {
+      role_error: "member_not_found",
+    });
+  }
+
+  if (!allowedScopes.has(scopeType as ScopeType) || scopeType === "global") {
+    return getAdminUsersRedirectWithMessage(request, {
+      role_error: "invalid_scope",
+    });
+  }
+
+  const normalizedScopeId = normalizeOptionalUuid(formData.get("scope_id"));
+
+  if (!normalizedScopeId.ok) {
+    return getAdminUsersRedirectWithMessage(request, {
+      role_error: "invalid_scope_id",
+    });
+  }
+
+  const scopeId = normalizedScopeId.value;
+
+  if (!scopeId) {
+    return getAdminUsersRedirectWithMessage(request, {
+      role_error: "missing_scope_id",
+    });
+  }
+
+  const { data: profile, error: profileError } = await adminClient
+    .from("profiles")
+    .select("id, auth_user_id, primary_role")
+    .eq("id", profileId)
+    .is("deleted_at", null)
+    .maybeSingle();
+
+  if (profileError) {
+    console.error("[ADMIN_USER_ROLE_SCOPE_PROFILE_LOOKUP_FAILED]", profileError.message);
+    return getAdminUsersRedirectWithMessage(request, {
+      role_error: "profile_lookup_failed",
+    });
+  }
+
+  const profileRow = profile as ProfileRoleLookup | null;
+
+  if (!profileRow) {
+    return getAdminUsersRedirectWithMessage(request, {
+      role_error: "member_not_found",
+    });
+  }
+
+  if (profileRow.id === adminProfileId || profileRow.auth_user_id === adminAuthUserId) {
+    return getAdminUsersRedirectWithMessage(request, {
+      role_error: "self_role_change",
+    });
+  }
+
+  const targetInScope = await validateProfileWithinAdminScope({
+    adminClient,
+    adminScope,
+    profileId,
+  });
+
+  if (!targetInScope) {
+    return getAdminUsersRedirectWithMessage(request, {
+      role_error: "permission_denied",
+    });
+  }
+
+  const { data: roleRow, error: roleLookupError } = await adminClient
+    .from("user_roles")
+    .select("id, role, scope_type, scope_id, status, is_active")
+    .eq("id", roleId)
+    .eq("profile_id", profileId)
+    .is("deleted_at", null)
+    .maybeSingle();
+
+  if (roleLookupError) {
+    console.error("[ADMIN_USER_ROLE_SCOPE_LOOKUP_FAILED]", roleLookupError.message);
+    return getAdminUsersRedirectWithMessage(request, {
+      role_error: "role_lookup_failed",
+    });
+  }
+
+  const currentRole = roleRow as RoleStatusLookup | null;
+
+  if (!currentRole) {
+    return getAdminUsersRedirectWithMessage(request, {
+      role_error: "role_not_found",
+    });
+  }
+
+  if (profileRow.primary_role === "super_admin" || currentRole.role === "super_admin") {
+    return getAdminUsersRedirectWithMessage(request, {
+      role_error: "super_admin_protected",
+    });
+  }
+
+  const allowedScopeTypes = ROLE_SCOPE_RULES[currentRole.role] ?? [];
+
+  if (!allowedScopeTypes.includes(scopeType as ScopeType)) {
+    return getAdminUsersRedirectWithMessage(request, {
+      role_error: "invalid_scope",
+    });
+  }
+
+  // 범위가 한정된 관리자는 기존 범위와 새 범위가 모두 자기 범위 안이어야 한다.
+  // 전체 범위 관리자는 예전 global 범위로 저장된 역할도 바로잡을 수 있다.
+  if (adminScope.kind !== "global") {
+    const currentScopeInScope = await validateRoleScopeWithinAdminScope({
+      adminClient,
+      adminScope,
+      scopeType: currentRole.scope_type,
+      scopeId: currentRole.scope_id,
+    });
+
+    if (!currentScopeInScope) {
+      return getAdminUsersRedirectWithMessage(request, {
+        role_error: "permission_denied",
+      });
+    }
+  }
+
+  const nextScopeInScope = await validateRoleScopeWithinAdminScope({
+    adminClient,
+    adminScope,
+    scopeType: scopeType as ScopeType,
+    scopeId,
+  });
+
+  if (!nextScopeInScope) {
+    return getAdminUsersRedirectWithMessage(request, {
+      role_error: "scope_not_found_or_denied",
+    });
+  }
+
+  if (currentRole.scope_type === scopeType && currentRole.scope_id === scopeId) {
+    return getAdminUsersRedirectWithMessage(request, {
+      role_error: "scope_unchanged",
+    });
+  }
+
+  const { data: duplicateRole, error: duplicateRoleError } = await adminClient
+    .from("user_roles")
+    .select("id")
+    .eq("profile_id", profileId)
+    .eq("role", currentRole.role)
+    .eq("scope_type", scopeType)
+    .eq("scope_id", scopeId)
+    .neq("id", roleId)
+    .is("deleted_at", null)
+    .limit(1)
+    .maybeSingle();
+
+  if (duplicateRoleError) {
+    console.error("[ADMIN_USER_ROLE_SCOPE_DUPLICATE_LOOKUP_FAILED]", duplicateRoleError.message);
+    return getAdminUsersRedirectWithMessage(request, {
+      role_error: "role_lookup_failed",
+    });
+  }
+
+  if (duplicateRole) {
+    return getAdminUsersRedirectWithMessage(request, {
+      role_error: "duplicate_role_scope",
+    });
+  }
+
+  const userRolesUpdateTable = adminClient.from("user_roles") as unknown as UserRolesUpdateTable;
+  const { error: updateError } = await userRolesUpdateTable
+    .update({
+      scope_type: scopeType as ScopeType,
+      scope_id: scopeId,
+      updated_at: new Date().toISOString(),
+    })
+    .eq("id", roleId)
+    .eq("profile_id", profileId)
+    .is("deleted_at", null);
+
+  if (updateError) {
+    console.error("[ADMIN_USER_ROLE_SCOPE_UPDATE_FAILED]", updateError.message);
+    return getAdminUsersRedirectWithMessage(request, {
+      role_error: "role_scope_update_failed",
+    });
+  }
+
+  revalidateTag("admin-user-role-summary", "max");
+  return getAdminUsersRedirectWithMessage(request, {
+    role_scope_updated: "1",
+  });
+}
+
 async function handleStatusUpdate({
   request,
   adminClient,
@@ -1619,6 +1833,17 @@ export async function POST(request: Request) {
 
   if (intent === "update_role_status") {
     return handleRoleStatusUpdate({
+      request,
+      adminClient: typedAdminClient,
+      adminScope,
+      adminAuthUserId: admin.authUserId,
+      adminProfileId: admin.profile.id,
+      formData,
+    });
+  }
+
+  if (intent === "update_role_scope") {
+    return handleRoleScopeUpdate({
       request,
       adminClient: typedAdminClient,
       adminScope,

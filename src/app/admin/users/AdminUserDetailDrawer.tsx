@@ -352,6 +352,117 @@ function RoleChangeForm({ user }: { user: AdminUserSummary }) {
   );
 }
 
+function RoleScopeChangeForm({ user }: { user: AdminUserSummary }) {
+  const editableRoles = user.roles.filter((roleItem) => roleItem.role !== "super_admin");
+  const [selectedRoleId, setSelectedRoleId] = useState("");
+  const [selectedScopeType, setSelectedScopeType] = useState<ScopeType | "">("");
+  const [optionsPayload, setOptionsPayload] =
+    useState<AdminUsersOptionsPayload | null>(null);
+  const [isLoadingOptions, setIsLoadingOptions] = useState(false);
+  const [optionsError, setOptionsError] = useState<string | null>(null);
+  const selectedRoleItem = editableRoles.find((roleItem) => roleItem.id === selectedRoleId);
+  const allowedScopeTypes = selectedRoleItem
+    ? ROLE_SCOPE_RULES[selectedRoleItem.role] ?? []
+    : [];
+
+  function handleScopeTypeChange(nextScopeType: ScopeType | "") {
+    setSelectedScopeType(nextScopeType);
+
+    if (!isLookupScopeType(nextScopeType) || optionsPayload || isLoadingOptions) {
+      return;
+    }
+
+    setIsLoadingOptions(true);
+    setOptionsError(null);
+
+    void loadAdminUsersOptions()
+      .then(setOptionsPayload)
+      .catch(() => {
+        setOptionsError("권한 범위 선택값을 불러오지 못했습니다.");
+      })
+      .finally(() => {
+        setIsLoadingOptions(false);
+      });
+  }
+
+  if (editableRoles.length === 0 || user.roles.some((roleItem) => roleItem.role === "super_admin")) {
+    return null;
+  }
+
+  return (
+    <form
+      action="/api/admin/users"
+      className="grid gap-2 rounded-md border border-dashed border-line-base bg-surface-card p-3"
+      method="post"
+    >
+      <input name="intent" type="hidden" value="update_role_scope" />
+      <input name="profile_id" type="hidden" value={user.id} />
+      <p className="text-xs font-semibold text-ink-base">권한 범위 변경</p>
+      <p className="text-xs leading-5 text-ink-faint">
+        역할 종류와 활성 상태는 그대로 두고 권한 범위만 바꿉니다. 범위가
+        &quot;전체&quot;로 되어 있어 재활성화가 안 되는 역할도 여기서 범위를 지정한 뒤
+        재활성화할 수 있습니다.
+      </p>
+      <div className="flex flex-wrap items-start gap-2">
+        <select
+          className="rounded-md border border-line-base px-2 py-1.5 font-sans text-xs tracking-normal"
+          name="role_id"
+          onChange={(event) => {
+            setSelectedRoleId(event.target.value);
+            setSelectedScopeType("");
+          }}
+          required
+          value={selectedRoleId}
+        >
+          <option value="">변경할 역할 선택</option>
+          {editableRoles.map((roleItem) => (
+            <option key={roleItem.id} value={roleItem.id}>
+              {`${getRoleLabel(roleItem.role)} · ${formatScope(
+                roleItem.scope_type,
+                roleItem.scope_id,
+              )} · ${getRoleActiveLabel(roleItem)}`}
+            </option>
+          ))}
+        </select>
+        <select
+          className="rounded-md border border-line-base px-2 py-1.5 font-sans text-xs tracking-normal disabled:bg-surface-sunken disabled:text-ink-faint"
+          disabled={!selectedRoleItem}
+          name="scope_type"
+          onChange={(event) => handleScopeTypeChange(event.target.value as ScopeType | "")}
+          required={Boolean(selectedRoleItem)}
+          value={selectedScopeType}
+        >
+          <option value="">
+            {selectedRoleItem ? "새 권한 범위 선택" : "역할을 먼저 선택하세요"}
+          </option>
+          {allowedScopeTypes.map((scopeType) => (
+            <option key={scopeType} value={scopeType}>
+              {formatScope(scopeType, null)}
+            </option>
+          ))}
+        </select>
+        <ScopeIdField
+          isLoadingOptions={isLoadingOptions}
+          optionsError={optionsError}
+          optionsPayload={optionsPayload}
+          scopeType={selectedScopeType}
+        />
+        <ConfirmSubmitButton
+          className="rounded-md border border-line-base px-2.5 py-1.5 text-xs font-medium text-ink-base"
+          confirmDescription={`${formatEmail(user.email)} 회원의 ${
+            selectedRoleItem ? getRoleLabel(selectedRoleItem.role) : "선택한"
+          } 역할 권한 범위를 변경합니다. 관리자 역할은 새 범위의 사용자와 기록에 접근하게 됩니다.`}
+          confirmTitle="권한 범위를 변경하시겠습니까?"
+          disabled={isLoadingOptions}
+          type="submit"
+        >
+          범위 변경
+        </ConfirmSubmitButton>
+      </div>
+    </form>
+  );
+}
+
 function RoleAddForm({ user }: { user: AdminUserSummary }) {
   const hasProtectedRole = user.roles.some((roleItem) => roleItem.role === "super_admin");
   const existingRoles = new Set(user.roles.map((roleItem) => roleItem.role));
@@ -959,6 +1070,7 @@ function MemberDetailContent({
               </div>
             )}
           </div>
+          <RoleScopeChangeForm user={user} />
           <RoleAddForm user={user} />
         </div>
       </section>

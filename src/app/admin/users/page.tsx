@@ -516,11 +516,13 @@ function getCreateUserMessage({
 
 function getRoleChangeMessage({
   added,
+  scopeUpdated,
   statusUpdated,
   updated,
   error,
 }: {
   added: string;
+  scopeUpdated: string;
   statusUpdated: string;
   updated: string;
   error: string;
@@ -536,6 +538,13 @@ function getRoleChangeMessage({
     return {
       tone: "success" as const,
       message: "역할이 변경되었습니다.",
+    };
+  }
+
+  if (scopeUpdated === "1") {
+    return {
+      tone: "success" as const,
+      message: "역할 권한 범위가 변경되었습니다.",
     };
   }
 
@@ -572,6 +581,13 @@ function getRoleChangeMessage({
     role_not_found: "변경할 역할을 찾을 수 없습니다.",
     role_status_update_failed: "역할 상태 변경에 실패했습니다.",
     role_update_failed: "역할 변경에 실패했습니다.",
+    role_scope_update_failed: "권한 범위 변경에 실패했습니다.",
+    scope_unchanged: "현재와 같은 권한 범위입니다.",
+    scope_not_found_or_denied:
+      "선택한 권한 범위를 찾을 수 없거나 관리 가능한 범위가 아닙니다.",
+    duplicate_role_scope: "같은 역할이 이미 그 권한 범위로 부여되어 있습니다.",
+    permission_denied:
+      "관리 가능한 범위 밖의 역할입니다. 범위가 '전체'로 된 역할은 먼저 권한 범위를 지정해 주세요.",
     self_role_change: "자기 자신의 역할은 변경할 수 없습니다.",
     super_admin_protected: "super_admin 역할은 이 화면에서 변경할 수 없습니다.",
   };
@@ -708,6 +724,7 @@ export default async function AdminUsersPage({
   });
   const roleChangeMessage = getRoleChangeMessage({
     added: firstParam(resolvedSearchParams.role_added),
+    scopeUpdated: firstParam(resolvedSearchParams.role_scope_updated),
     statusUpdated: firstParam(resolvedSearchParams.role_status_updated),
     updated: firstParam(resolvedSearchParams.role_updated),
     error: firstParam(resolvedSearchParams.role_error),
