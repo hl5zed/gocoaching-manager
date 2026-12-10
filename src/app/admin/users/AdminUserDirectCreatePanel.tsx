@@ -5,7 +5,10 @@ import type { SyntheticEvent } from "react";
 import { I18nText } from "@/lib/i18n/I18nProvider";
 import { formatScope, getRoleLabel } from "@/lib/ui/labels";
 import { USER_ROLES, type ScopeType, type UserRole } from "@/types/database";
-import { AdminUserAffiliationFields } from "./AdminUserAffiliationFields";
+import {
+  AdminUserAffiliationFields,
+  type AffiliationQuickCreated,
+} from "./AdminUserAffiliationFields";
 import {
   loadAdminUsersOptions,
   type AdminUserGenerationOption,
@@ -221,6 +224,37 @@ export function AdminUserDirectCreatePanel({
   const allowedScopeTypes = selectedRole
     ? ROLE_SCOPE_RULES[selectedRole] ?? []
     : [];
+  // 소속 정보에서 "새로 추가"로 만든 기관/세부 교회/그룹. 권한 범위 목록에도 함께 보여 준다.
+  const [quickCreatedOrganizations, setQuickCreatedOrganizations] = useState<
+    AdminUsersOptionsPayload["options"]["organizations"]
+  >([]);
+  const [quickCreatedChurches, setQuickCreatedChurches] = useState<
+    AdminUsersOptionsPayload["options"]["churches"]
+  >([]);
+  const [quickCreatedGroups, setQuickCreatedGroups] = useState<
+    AdminUsersOptionsPayload["options"]["groups"]
+  >([]);
+  const scopeOptionsPayload: AdminUsersOptionsPayload | null = payload
+    ? {
+        ...payload,
+        options: {
+          ...payload.options,
+          organizations: [...payload.options.organizations, ...quickCreatedOrganizations],
+          churches: [...payload.options.churches, ...quickCreatedChurches],
+          groups: [...payload.options.groups, ...quickCreatedGroups],
+        },
+      }
+    : null;
+
+  function handleAffiliationQuickCreated(created: AffiliationQuickCreated) {
+    if (created.kind === "organization") {
+      setQuickCreatedOrganizations((current) => [...current, created.item]);
+    } else if (created.kind === "church") {
+      setQuickCreatedChurches((current) => [...current, created.item]);
+    } else {
+      setQuickCreatedGroups((current) => [...current, created.item]);
+    }
+  }
 
   function handleToggle(event: SyntheticEvent<HTMLDetailsElement>) {
     if (!event.currentTarget.open || payload || isLoading) {
@@ -351,6 +385,7 @@ export function AdminUserDirectCreatePanel({
                       regions: payload.optionErrors?.regions,
                     }}
                     groupOptions={payload.options.groups}
+                    onQuickCreated={handleAffiliationQuickCreated}
                     organizationOptions={payload.options.organizations}
                     regionOptions={payload.options.regions}
                   />
@@ -480,7 +515,7 @@ export function AdminUserDirectCreatePanel({
                   <ScopeIdField
                     coachOptions={coachOptions}
                     key={selectedScopeType}
-                    optionsPayload={payload}
+                    optionsPayload={scopeOptionsPayload ?? payload}
                     scopeType={selectedScopeType}
                   />
                 </div>

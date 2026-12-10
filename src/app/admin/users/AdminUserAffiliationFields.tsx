@@ -26,6 +26,12 @@ type AffiliationOptionErrors = {
   regions?: string | null;
 };
 
+// "새로 추가"로 만든 소속을 부모 컴포넌트(예: 권한 범위 선택)에 알릴 때 쓰는 값.
+export type AffiliationQuickCreated =
+  | { kind: "organization"; item: AdminOrganizationSummary }
+  | { kind: "church"; item: AdminLookupSummary }
+  | { kind: "group"; item: AdminLookupSummary };
+
 type OrganizationOption = AdminOrganizationSummary & {
   label?: string | null;
   region_id?: string | null;
@@ -52,6 +58,7 @@ export function AdminUserAffiliationFields({
   organizationOptions,
   regionOptions,
   allowQuickCreate = false,
+  onQuickCreated,
 }: {
   churchOptions?: AdminLookupSummary[];
   countryOptions?: AdminCountrySummary[];
@@ -62,6 +69,8 @@ export function AdminUserAffiliationFields({
   regionOptions?: AdminLookupSummary[];
   // true일 때만 목록에 없는 지역/기관/세부 교회/그룹을 바로 추가할 수 있다(최고관리자 전용).
   allowQuickCreate?: boolean;
+  // "새로 추가"로 기관/세부 교회/그룹을 만들었을 때 호출된다(선택).
+  onQuickCreated?: (created: AffiliationQuickCreated) => void;
 }) {
   // "새로 추가"로 만든 항목. 서버 목록과 합쳐서 보여 준다.
   const [addedRegions, setAddedRegions] = useState<AdminLookupSummary[]>([]);
@@ -245,15 +254,14 @@ export function AdminUserAffiliationFields({
         .map((organization) => organization.name)}
       kind="organization"
       onCreated={(created) => {
-        setAddedOrganizations((current) => [
-          ...current,
-          {
-            id: created.id,
-            name: created.name,
-            country_id: created.country_id ?? countryId,
-            is_active: created.is_active,
-          },
-        ]);
+        const item: AdminOrganizationSummary = {
+          id: created.id,
+          name: created.name,
+          country_id: created.country_id ?? countryId,
+          is_active: created.is_active,
+        };
+        setAddedOrganizations((current) => [...current, item]);
+        onQuickCreated?.({ kind: "organization", item });
         handleOrganizationChange(created.id);
       }}
       parentId={countryId}
@@ -268,15 +276,14 @@ export function AdminUserAffiliationFields({
         .map((church) => church.name)}
       kind="church"
       onCreated={(created) => {
-        setAddedChurches((current) => [
-          ...current,
-          {
-            id: created.id,
-            name: created.name,
-            country_id: created.country_id,
-            organization_id: created.organization_id ?? organizationId,
-          },
-        ]);
+        const item: AdminLookupSummary = {
+          id: created.id,
+          name: created.name,
+          country_id: created.country_id,
+          organization_id: created.organization_id ?? organizationId,
+        };
+        setAddedChurches((current) => [...current, item]);
+        onQuickCreated?.({ kind: "church", item });
         handleChurchChange(created.id);
       }}
       parentId={organizationId}
@@ -291,16 +298,15 @@ export function AdminUserAffiliationFields({
         .map((group) => group.name)}
       kind="group"
       onCreated={(created) => {
-        setAddedGroups((current) => [
-          ...current,
-          {
-            id: created.id,
-            name: created.name,
-            country_id: created.country_id,
-            organization_id: created.organization_id,
-            church_id: created.church_id ?? churchId,
-          },
-        ]);
+        const item: AdminLookupSummary = {
+          id: created.id,
+          name: created.name,
+          country_id: created.country_id,
+          organization_id: created.organization_id,
+          church_id: created.church_id ?? churchId,
+        };
+        setAddedGroups((current) => [...current, item]);
+        onQuickCreated?.({ kind: "group", item });
         setGroupId(created.id);
       }}
       parentId={churchId}
