@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import type { FormEvent, SyntheticEvent } from "react";
 import { ConfirmSubmitButton } from "@/components/ConfirmSubmitButton";
 import { I18nText } from "@/lib/i18n/I18nProvider";
@@ -368,36 +368,25 @@ function RoleAddForm({ user }: { user: AdminUserSummary }) {
     ? ROLE_SCOPE_RULES[selectedRole] ?? []
     : [];
 
-  useEffect(() => {
-    if (!isLookupScopeType(selectedScopeType) || optionsPayload || isLoadingOptions) {
+  function handleScopeTypeChange(nextScopeType: ScopeType | "") {
+    setSelectedScopeType(nextScopeType);
+
+    if (!isLookupScopeType(nextScopeType) || optionsPayload || isLoadingOptions) {
       return;
     }
 
-    let isMounted = true;
     setIsLoadingOptions(true);
     setOptionsError(null);
 
     void loadAdminUsersOptions()
-      .then((payload) => {
-        if (isMounted) {
-          setOptionsPayload(payload);
-        }
-      })
+      .then(setOptionsPayload)
       .catch(() => {
-        if (isMounted) {
-          setOptionsError("권한 범위 선택값을 불러오지 못했습니다.");
-        }
+        setOptionsError("권한 범위 선택값을 불러오지 못했습니다.");
       })
       .finally(() => {
-        if (isMounted) {
-          setIsLoadingOptions(false);
-        }
+        setIsLoadingOptions(false);
       });
-
-    return () => {
-      isMounted = false;
-    };
-  }, [isLoadingOptions, optionsPayload, selectedScopeType]);
+  }
 
   if (hasProtectedRole) {
     return null;
@@ -447,7 +436,7 @@ function RoleAddForm({ user }: { user: AdminUserSummary }) {
           className="rounded-md border border-line-base px-2 py-1.5 font-sans text-xs tracking-normal disabled:bg-surface-sunken disabled:text-ink-faint"
           disabled={!selectedRole}
           name="scope_type"
-          onChange={(event) => setSelectedScopeType(event.target.value as ScopeType | "")}
+          onChange={(event) => handleScopeTypeChange(event.target.value as ScopeType | "")}
           required={Boolean(selectedRole)}
           value={selectedScopeType}
         >
