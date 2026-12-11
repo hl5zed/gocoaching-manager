@@ -7,7 +7,12 @@ import { Button, ButtonLink } from "@/components/ui/Button";
 import { useI18n } from "@/lib/i18n/useI18n";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 
-export function CoacheeTopBar() {
+type CoacheeTopBarProps = {
+  /** 관리자 역할을 겸한 사용자에게만 「관리자 화면」 버튼을 보여준다. 기본값은 숨김. */
+  showAdminLink?: boolean;
+};
+
+export function CoacheeTopBar({ showAdminLink = false }: CoacheeTopBarProps = {}) {
   const router = useRouter();
   const { t } = useI18n();
   const [isSigningOut, setIsSigningOut] = useState(false);
@@ -43,6 +48,11 @@ export function CoacheeTopBar() {
           aria-label="상위 메뉴"
           className="flex flex-wrap items-center justify-end gap-2"
         >
+          {showAdminLink && (
+            <ButtonLink href="/admin" icon="dashboard" size="sm" variant="secondary">
+              관리자 화면
+            </ButtonLink>
+          )}
           <ButtonLink href="/dashboard" icon="dashboard" size="sm">
             {t("nav.dashboard", "나의 홈")}
           </ButtonLink>
