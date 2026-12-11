@@ -8,7 +8,7 @@ import {
   getCurrentWeekRangeInTimezone,
   getEffectiveTimezone,
 } from "@/lib/timezone";
-import type { Database, WeeklyLogStatus } from "@/types/database";
+import type { Database, UserRole, WeeklyLogStatus } from "@/types/database";
 
 type AuthorizedAdminProfile = Extract<RequireAdminProfileResult, { ok: true }>;
 
@@ -311,4 +311,226 @@ export async function getAdminOperationalMetrics(
     },
     error: null,
   };
+}
+
+const RECENT_ACTIVITY_PER_SOURCE = 5;
+const RECENT_ACTIVITY_LIMIT = 8;
+
+export type AdminRecentActivityKind =
+  | "member_joined"
+  | "invitation_sent"
+  | "invitation_accepted"
+  | "relationship_started";
+
+export type AdminRecentActivityItem = {
+  id: string;
+  kind: AdminRecentActivityKind;
+  occurredAt: string;
+  // 화면 표시용 주체 (회원 이름, 초대 이메일 등)
+  subject: string;
+  // 보조 정보 (초대 역할, 코치 이름 등)
+  detail: string | null;
+  invitedRole: UserRole | null;
+};
+
+export type AdminRecentActivityResult = {
+  items: AdminRecentActivityItem[];
+  error: string | null;
+};
+
+type ProfileNameRow = {
+  id: string;
+  display_name: string | null;
+  full_name: string | null;
+  email: string | null;
+  created_at: string;
+};
+
+type RecentRelationshipRow = {
+  id: string;
+  coach_profile_id: string;
+  coachee_profile_id: string;
+  started_at: string;
+  created_at: string;
+};
+
+function profileDisplayName(profile: ProfileNameRow | undefined) {
+  return (
+    profile?.display_name?.trim() ||
+    profile?.full_name?.trim() ||
+    profile?.email?.trim() ||
+    "이름 없음"
+  );
+}
+
+async function loadRecentRelationships(
+  client: ServiceClient,
+  coacheeIds: string[] | null,
+): Promise<RecentRelationshipRow[] | null> {
+  const baseQuery = () =>
+    client
+      .from("coaching_relationships")
+      .select("id, coach_profile_id, coachee_profile_id, started_at, created_at")
+      .is("deleted_at", null)
+      .order("created_at", { ascending: false })
+      .limit(RECENT_ACTIVITY_PER_SOURCE);
+
+  if (coacheeIds === null) {
+    const { data, error } = await baseQuery();
+    return error ? null : ((data ?? []) as RecentRelationshipRow[]);
+  }
+
+  if (coacheeIds.length === 0) {
+    return [];
+  }
+
+  const results = await Promise.all(
+    chunk(coacheeIds, ID_CHUNK_SIZE).map((ids) =>
+      baseQuery().in("coachee_profile_id", ids),
+    ),
+  );
+
+  if (results.some((result) => result.error)) {
+    return null;
+  }
+
+  return results
+    .flatMap((result) => (result.data ?? []) as RecentRelationshipRow[])
+    .sort((a, b) => b.created_at.localeCompare(a.created_at))
+    .slice(0, RECENT_ACTIVITY_PER_SOURCE);
+}
+
+/**
+ * 관리자 개요의 '최근 활동'을 만든다.
+ * audit_logs 대신 범위가 적용되는 출처(신규 회원, 초대, 코칭 관계)만 합쳐
+ * 범위 한정 관리자에게 범위 밖 기록이 노출되지 않게 한다.
+ */
+export async function getAdminRecentActivity(
+  admin: AuthorizedAdminProfile,
+): Promise<AdminRecentActivityResult> {
+  const { client } = createSupabaseServiceClient();
+  const failure = { items: [], error: "지금 최근 활동을 불러올 수 없습니다." };
+
+  if (!client) {
+    return failure;
+  }
+
+  const scope = await resolveAdminProfileScope(
+    admin.supabase,
+    admin.profile.id,
+    admin.roles,
+  );
+
+  if (scope.kind === "none") {
+    return { items: [], error: null };
+  }
+
+  let recentMembersQuery = client
+    .from("profiles")
+    .select("id, display_name, full_name, email, created_at")
+    .is("deleted_at", null)
+    .order("created_at", { ascending: false })
+    .limit(RECENT_ACTIVITY_PER_SOURCE);
+  let scopedProfileIds: string[] | null = null;
+
+  if (scope.kind === "scoped") {
+    recentMembersQuery = recentMembersQuery.or(scope.orFilter);
+
+    const { data, error } = await client
+      .from("profiles")
+      .select("id")
+      .is("deleted_at", null)
+      .or(scope.orFilter)
+      .range(0, SCOPED_PROFILE_LIMIT - 1);
+
+    if (error) {
+      return failure;
+    }
+
+    scopedProfileIds = ((data ?? []) as Array<{ id: string }>).map(
+      (row) => row.id,
+    );
+  }
+
+  const [membersResult, invitationsResult, relationships] = await Promise.all([
+    recentMembersQuery,
+    getAdminInvitations({
+      authorizedAdmin: admin,
+      q: "",
+      role: "all",
+      status: "all",
+      page: 1,
+      limit: RECENT_ACTIVITY_PER_SOURCE,
+    }),
+    loadRecentRelationships(client, scopedProfileIds),
+  ]);
+
+  if (membersResult.error || invitationsResult.error || relationships === null) {
+    return failure;
+  }
+
+  const relationshipProfileIds = Array.from(
+    new Set(
+      relationships.flatMap((row) => [
+        row.coach_profile_id,
+        row.coachee_profile_id,
+      ]),
+    ),
+  );
+  const nameMap = new Map<string, ProfileNameRow>();
+
+  if (relationshipProfileIds.length > 0) {
+    const { data, error } = await client
+      .from("profiles")
+      .select("id, display_name, full_name, email, created_at")
+      .in("id", relationshipProfileIds);
+
+    if (error) {
+      return failure;
+    }
+
+    for (const row of (data ?? []) as ProfileNameRow[]) {
+      nameMap.set(row.id, row);
+    }
+  }
+
+  const items: AdminRecentActivityItem[] = [];
+
+  for (const member of (membersResult.data ?? []) as ProfileNameRow[]) {
+    items.push({
+      id: `member-${member.id}`,
+      kind: "member_joined",
+      occurredAt: member.created_at,
+      subject: profileDisplayName(member),
+      detail: null,
+      invitedRole: null,
+    });
+  }
+
+  for (const invitation of invitationsResult.invitations) {
+    const accepted = Boolean(invitation.accepted_at);
+    items.push({
+      id: `invitation-${invitation.id}`,
+      kind: accepted ? "invitation_accepted" : "invitation_sent",
+      occurredAt: invitation.accepted_at ?? invitation.created_at,
+      subject: invitation.email,
+      detail: null,
+      invitedRole: invitation.invited_role,
+    });
+  }
+
+  for (const relationship of relationships) {
+    items.push({
+      id: `relationship-${relationship.id}`,
+      kind: "relationship_started",
+      occurredAt: relationship.created_at,
+      subject: profileDisplayName(nameMap.get(relationship.coachee_profile_id)),
+      detail: profileDisplayName(nameMap.get(relationship.coach_profile_id)),
+      invitedRole: null,
+    });
+  }
+
+  items.sort((a, b) => b.occurredAt.localeCompare(a.occurredAt));
+
+  return { items: items.slice(0, RECENT_ACTIVITY_LIMIT), error: null };
 }

@@ -5,9 +5,12 @@ import { getActiveAnnouncementsForCurrentUser } from "@/lib/api/admin/system-ann
 import {
   getAdminOperationalMetrics,
   getAdminPendingTaskCounts,
+  getAdminRecentActivity,
 } from "@/lib/api/admin/overview";
 import { AdminOperationalMetrics } from "./AdminOperationalMetrics";
 import { AdminPendingTasks } from "./AdminPendingTasks";
+import { AdminQuickLinks } from "./AdminQuickLinks";
+import { AdminRecentActivity } from "./AdminRecentActivity";
 import { PageHeader } from "@/components/layout";
 import { Badge, ButtonLink, Card, CardContent } from "@/components/ui";
 
@@ -51,12 +54,17 @@ export default async function AdminPage() {
     redirect("/unauthorized");
   }
 
-  const [{ summary, error }, pendingTaskCounts, operationalMetrics] =
-    await Promise.all([
-      getAdminUserRoleSummary(),
-      getAdminPendingTaskCounts(admin),
-      getAdminOperationalMetrics(admin),
-    ]);
+  const [
+    { summary, error },
+    pendingTaskCounts,
+    operationalMetrics,
+    recentActivity,
+  ] = await Promise.all([
+    getAdminUserRoleSummary(),
+    getAdminPendingTaskCounts(admin),
+    getAdminOperationalMetrics(admin),
+    getAdminRecentActivity(admin),
+  ]);
   const roleStats = [
     { role: "coachee", count: summary.coacheeCount },
     { role: "coach", count: summary.coachCount },
@@ -121,6 +129,11 @@ export default async function AdminPage() {
 
       <div className="mb-6">
         <AdminOperationalMetrics result={operationalMetrics} />
+      </div>
+
+      <div className="mb-6 grid gap-6 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+        <AdminRecentActivity result={recentActivity} />
+        <AdminQuickLinks isSuperAdmin={canAccessSettings} />
       </div>
 
       {error ? (
