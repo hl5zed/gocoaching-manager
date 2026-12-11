@@ -2,7 +2,11 @@ import { redirect } from "next/navigation";
 import { requireAdminProfile } from "@/lib/auth/require-admin-profile";
 import { getAdminUserRoleSummary } from "@/lib/api/admin/users";
 import { getActiveAnnouncementsForCurrentUser } from "@/lib/api/admin/system-announcements";
-import { getAdminPendingTaskCounts } from "@/lib/api/admin/overview";
+import {
+  getAdminOperationalMetrics,
+  getAdminPendingTaskCounts,
+} from "@/lib/api/admin/overview";
+import { AdminOperationalMetrics } from "./AdminOperationalMetrics";
 import { AdminPendingTasks } from "./AdminPendingTasks";
 import { PageHeader } from "@/components/layout";
 import { Badge, ButtonLink, Card, CardContent } from "@/components/ui";
@@ -47,10 +51,12 @@ export default async function AdminPage() {
     redirect("/unauthorized");
   }
 
-  const [{ summary, error }, pendingTaskCounts] = await Promise.all([
-    getAdminUserRoleSummary(),
-    getAdminPendingTaskCounts(admin),
-  ]);
+  const [{ summary, error }, pendingTaskCounts, operationalMetrics] =
+    await Promise.all([
+      getAdminUserRoleSummary(),
+      getAdminPendingTaskCounts(admin),
+      getAdminOperationalMetrics(admin),
+    ]);
   const roleStats = [
     { role: "coachee", count: summary.coacheeCount },
     { role: "coach", count: summary.coachCount },
@@ -111,6 +117,10 @@ export default async function AdminPage() {
 
       <div className="mb-6">
         <AdminPendingTasks counts={pendingTaskCounts} />
+      </div>
+
+      <div className="mb-6">
+        <AdminOperationalMetrics result={operationalMetrics} />
       </div>
 
       {error ? (
