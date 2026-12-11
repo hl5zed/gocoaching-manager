@@ -302,6 +302,15 @@ function generateTemporaryPassword() {
 
 type FormControl = HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
 
+type EmailCheckStatus = "idle" | "checking" | "available" | "taken" | "error";
+
+type EmailCheckResponse =
+  | { ok: true; data: { available: boolean } }
+  | { ok: false; error: { code: string; message: string } };
+
+const TAKEN_EMAIL_MESSAGE =
+  "이미 등록된 이메일입니다. 회원 목록에서 검색해 기존 회원을 확인해 주세요.";
+
 type SummaryRow = {
   label: string;
   value: string;
@@ -436,6 +445,11 @@ export function AdminUserDirectCreatePanel({
   );
   const [defaultScopeId, setDefaultScopeId] = useState("");
   const [scopeAutoLabel, setScopeAutoLabel] = useState<string | null>(null);
+  const [emailStatus, setEmailStatus] = useState<EmailCheckStatus>("idle");
+  const emailInputRef = useRef<HTMLInputElement>(null);
+  // 마지막으로 확인한 이메일과 결과. 같은 이메일은 다시 묻지 않는다.
+  const emailCheckRef = useRef<{ email: string; available: boolean } | null>(null);
+  const emailRequestIdRef = useRef(0);
   const detailsRef = useRef<HTMLDetailsElement>(null);
   const stepRefs = useRef<Array<HTMLDivElement | null>>([]);
   const allowedScopeTypes = selectedRole
@@ -508,6 +522,76 @@ export function AdminUserDirectCreatePanel({
       title: step.title,
       rows: buildStepRows(stepRefs.current[index] ?? null),
     }));
+  }
+
+  function applyEmailResult(input: HTMLInputElement, available: boolean) {
+    input.setCustomValidity(available ? "" : TAKEN_EMAIL_MESSAGE);
+    setEmailStatus(available ? "available" : "taken");
+  }
+
+  // 이메일이 이미 등록됐는지 서버에 묻는다. 결과가 "사용 가능"이거나
+  // 확인 자체를 못 했으면 true(진행 가능), 이미 등록됐으면 false.
+  // 확인을 못 한 경우에도 등록 API 가 최종으로 다시 막는다.
+  async function checkEmailAvailability(): Promise<boolean> {
+    const input = emailInputRef.current;
+
+    if (!input) {
+      return true;
+    }
+
+    const email = input.value.trim().toLowerCase();
+    input.setCustomValidity("");
+
+    if (!email || input.validity.typeMismatch) {
+      setEmailStatus("idle");
+      return true;
+    }
+
+    const cached = emailCheckRef.current;
+
+    if (cached && cached.email === email) {
+      applyEmailResult(input, cached.available);
+      return cached.available;
+    }
+
+    const requestId = emailRequestIdRef.current + 1;
+    emailRequestIdRef.current = requestId;
+    setEmailStatus("checking");
+
+    try {
+      const response = await fetch("/api/admin/users/email-check", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email }),
+      });
+      const result = (await response.json()) as EmailCheckResponse;
+
+      // 그 사이 이메일을 또 고쳤으면 이전 결과는 버린다.
+      if (requestId !== emailRequestIdRef.current) {
+        return true;
+      }
+
+      if (!result.ok) {
+        setEmailStatus("error");
+        return true;
+      }
+
+      emailCheckRef.current = { email, available: result.data.available };
+      applyEmailResult(input, result.data.available);
+      return result.data.available;
+    } catch {
+      if (requestId === emailRequestIdRef.current) {
+        setEmailStatus("error");
+      }
+
+      return true;
+    }
+  }
+
+  function handleEmailChange() {
+    emailRequestIdRef.current += 1;
+    emailInputRef.current?.setCustomValidity("");
+    setEmailStatus("idle");
   }
 
   // 2단계(소속)에서 고른 값을 읽어 둔다. 역할을 고를 때 권한 범위 기본값으로 쓴다.
@@ -588,7 +672,11 @@ export function AdminUserDirectCreatePanel({
     });
   }
 
-  function handleNext() {
+  async function handleNext() {
+    if (currentStep === 0) {
+      await checkEmailAvailability();
+    }
+
     const invalidControl = findFirstInvalidControl(currentStep);
 
     if (invalidControl) {
@@ -617,7 +705,7 @@ export function AdminUserDirectCreatePanel({
     // 확인 단계가 아니면 Enter 로 제출되지 않고 다음 단계로 넘어간다.
     if (currentStep !== CONFIRM_STEP) {
       event.preventDefault();
-      handleNext();
+      void handleNext();
       return;
     }
 
@@ -660,6 +748,10 @@ export function AdminUserDirectCreatePanel({
     setDefaultScopeId("");
     setScopeAutoLabel(null);
     setTemporaryPassword(generateTemporaryPassword());
+    // 방금 등록한 이메일이 "사용 가능"으로 남지 않도록 확인 기록을 지운다.
+    emailCheckRef.current = null;
+    emailRequestIdRef.current += 1;
+    setEmailStatus("idle");
 
     const details = detailsRef.current;
 
@@ -757,12 +849,36 @@ export function AdminUserDirectCreatePanel({
                   이메일 (로그인 아이디)
                 </span>
                 <input
-                  className="rounded-control border border-line-base px-3 py-2 font-sans tracking-normal"
+                  aria-describedby="direct-create-email-status"
+                  aria-invalid={emailStatus === "taken"}
+                  className={`rounded-control border px-3 py-2 font-sans tracking-normal ${
+                    emailStatus === "taken" ? "border-red-400" : "border-line-base"
+                  }`}
                   name="email"
+                  onBlur={() => void checkEmailAvailability()}
+                  onChange={handleEmailChange}
                   placeholder="name@example.com"
+                  ref={emailInputRef}
                   required
                   type="email"
                 />
+                <span
+                  aria-live="polite"
+                  className="min-h-5 text-xs leading-5"
+                  id="direct-create-email-status"
+                >
+                  {emailStatus === "checking" ? (
+                    <span className="text-ink-faint">등록 여부 확인 중...</span>
+                  ) : emailStatus === "available" ? (
+                    <span className="text-emerald-700">✓ 사용할 수 있는 이메일입니다</span>
+                  ) : emailStatus === "taken" ? (
+                    <span className="text-red-700">{TAKEN_EMAIL_MESSAGE}</span>
+                  ) : emailStatus === "error" ? (
+                    <span className="text-amber-700">
+                      지금은 확인하지 못했습니다. 등록할 때 다시 확인합니다.
+                    </span>
+                  ) : null}
+                </span>
               </label>
               <label className="grid gap-2 md:col-span-2">
                 <span className="text-sm font-medium text-ink-base">
@@ -1064,7 +1180,7 @@ export function AdminUserDirectCreatePanel({
                 <button
                   className="rounded-control bg-navy-900 px-4 py-2.5 text-sm font-medium text-white"
                   key="next"
-                  onClick={handleNext}
+                  onClick={() => void handleNext()}
                   type="button"
                 >
                   {currentStep === LAST_INPUT_STEP ? "입력 내용 확인" : "다음"}
