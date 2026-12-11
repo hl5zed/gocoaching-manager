@@ -5,10 +5,17 @@ import { resolveAdminProfileScope } from "@/lib/auth/admin-scope";
 import type { RequireAdminProfileResult } from "@/lib/auth/require-admin-profile";
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
 import {
+  getCurrentMonthInTimezone,
   getCurrentWeekRangeInTimezone,
+  getCurrentYearInTimezone,
   getEffectiveTimezone,
 } from "@/lib/timezone";
-import type { Database, UserRole, WeeklyLogStatus } from "@/types/database";
+import type {
+  Database,
+  PersonalRecordStatus,
+  UserRole,
+  WeeklyLogStatus,
+} from "@/types/database";
 
 type AuthorizedAdminProfile = Extract<RequireAdminProfileResult, { ok: true }>;
 
@@ -114,8 +121,14 @@ export type AdminOperationalMetrics = {
   activeCoachees: number;
   // 진행 중 관계가 있는 코칭 대상자 중 이번 주 기록을 제출한 사람 수
   submittedThisWeek: number;
+  // 이번 주 코치 공유 일일 기록을 1회 이상 제출한 코칭 대상자 수
+  submittedDailyThisWeek: number;
+  // 이번 달 코치 공유 월간 회고를 제출한 코칭 대상자 수
+  submittedMonthlyThisMonth: number;
   weekStart: string;
   weekEnd: string;
+  year: number;
+  month: number;
 };
 
 export type AdminOperationalMetricsResult = {
@@ -213,6 +226,87 @@ async function loadSubmittedCoacheeIds(
   return submitted;
 }
 
+type PersonalRecordSubmissionRow = {
+  profile_id: string;
+  status: PersonalRecordStatus;
+  submitted_at: string | null;
+};
+
+function collectSubmittedProfileIds(
+  results: Array<{ data: unknown; error: unknown }>,
+): Set<string> | null {
+  if (results.some((result) => result.error)) {
+    return null;
+  }
+
+  const submitted = new Set<string>();
+
+  for (const result of results) {
+    for (const row of (result.data ?? []) as PersonalRecordSubmissionRow[]) {
+      if (row.status === "submitted" || row.submitted_at) {
+        submitted.add(row.profile_id);
+      }
+    }
+  }
+
+  return submitted;
+}
+
+// 개인 기록은 코치 대시보드와 같은 기준으로 코치에게 공유된 기록만 집계한다.
+async function loadDailySubmittedProfileIds(
+  client: ServiceClient,
+  coacheeIds: string[],
+  weekStart: string,
+  weekEnd: string,
+): Promise<Set<string> | null> {
+  if (coacheeIds.length === 0) {
+    return new Set();
+  }
+
+  const results = await Promise.all(
+    chunk(coacheeIds, ID_CHUNK_SIZE).map((ids) =>
+      client
+        .from("daily_records")
+        .select("profile_id, status, submitted_at")
+        .in("profile_id", ids)
+        .eq("shared_with_coach", true)
+        .eq("visibility", "coach")
+        .gte("record_date", weekStart)
+        .lte("record_date", weekEnd)
+        .is("deleted_at", null),
+    ),
+  );
+
+  return collectSubmittedProfileIds(results);
+}
+
+async function loadMonthlySubmittedProfileIds(
+  client: ServiceClient,
+  coacheeIds: string[],
+  year: number,
+  month: number,
+): Promise<Set<string> | null> {
+  if (coacheeIds.length === 0) {
+    return new Set();
+  }
+
+  const results = await Promise.all(
+    chunk(coacheeIds, ID_CHUNK_SIZE).map((ids) =>
+      client
+        .from("monthly_reflections")
+        .select("profile_id, status, submitted_at")
+        .in("profile_id", ids)
+        .eq("shared_with_coach", true)
+        .eq("visibility", "coach")
+        .eq("year", year)
+        .eq("month", month)
+        .is("deleted_at", null),
+    ),
+  );
+
+  return collectSubmittedProfileIds(results);
+}
+
 /**
  * 관리자 개요의 '운영 지표'를 계산한다.
  * 회원 목록과 같은 범위(resolveAdminProfileScope)를 읽기 용도로만 사용하며,
@@ -232,15 +326,20 @@ export async function getAdminOperationalMetrics(
     admin.profile.id,
     admin.roles,
   );
-  const weekRange = getCurrentWeekRangeInTimezone(getEffectiveTimezone(null));
+  const timezone = getEffectiveTimezone(null);
+  const weekRange = getCurrentWeekRangeInTimezone(timezone);
   const emptyMetrics: AdminOperationalMetrics = {
     newMembersLast7Days: 0,
     activeRelationships: 0,
     activeCoaches: 0,
     activeCoachees: 0,
     submittedThisWeek: 0,
+    submittedDailyThisWeek: 0,
+    submittedMonthlyThisMonth: 0,
     weekStart: weekRange.weekStart,
     weekEnd: weekRange.weekEnd,
+    year: getCurrentYearInTimezone(timezone),
+    month: getCurrentMonthInTimezone(timezone),
   };
 
   if (scope.kind === "none") {
@@ -289,14 +388,28 @@ export async function getAdminOperationalMetrics(
   const coacheeIds = Array.from(
     new Set(relationships.map((row) => row.coachee_profile_id)),
   );
-  const submitted = await loadSubmittedCoacheeIds(
-    client,
-    coacheeIds,
-    weekRange.weekStart,
-    weekRange.weekEnd,
-  );
+  const [submitted, dailySubmitted, monthlySubmitted] = await Promise.all([
+    loadSubmittedCoacheeIds(
+      client,
+      coacheeIds,
+      weekRange.weekStart,
+      weekRange.weekEnd,
+    ),
+    loadDailySubmittedProfileIds(
+      client,
+      coacheeIds,
+      weekRange.weekStart,
+      weekRange.weekEnd,
+    ),
+    loadMonthlySubmittedProfileIds(
+      client,
+      coacheeIds,
+      emptyMetrics.year,
+      emptyMetrics.month,
+    ),
+  ]);
 
-  if (submitted === null) {
+  if (submitted === null || dailySubmitted === null || monthlySubmitted === null) {
     return { metrics: null, error: "지금 운영 지표를 불러올 수 없습니다." };
   }
 
@@ -308,6 +421,8 @@ export async function getAdminOperationalMetrics(
       activeCoaches: coachIds.size,
       activeCoachees: coacheeIds.length,
       submittedThisWeek: submitted.size,
+      submittedDailyThisWeek: dailySubmitted.size,
+      submittedMonthlyThisMonth: monthlySubmitted.size,
     },
     error: null,
   };

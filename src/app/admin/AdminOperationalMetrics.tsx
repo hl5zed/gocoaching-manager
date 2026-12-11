@@ -11,6 +11,14 @@ type MetricCard = {
   progress?: number;
 };
 
+type RecordRate = {
+  key: string;
+  label: string;
+  period: string;
+  submitted: number;
+  rate: number | null;
+};
+
 function formatAverage(relationships: number, coaches: number) {
   if (coaches === 0) {
     return "-";
@@ -43,10 +51,34 @@ export function AdminOperationalMetrics({
     );
   }
 
-  const submissionRate =
+  const toRate = (submitted: number) =>
     metrics.activeCoachees === 0
       ? null
-      : Math.round((metrics.submittedThisWeek / metrics.activeCoachees) * 100);
+      : Math.round((submitted / metrics.activeCoachees) * 100);
+  const weekLabel = formatWeekLabel(metrics.weekStart, metrics.weekEnd);
+  const recordRates: RecordRate[] = [
+    {
+      key: "daily",
+      label: "일일 기록",
+      period: `${weekLabel} 중 1회 이상`,
+      submitted: metrics.submittedDailyThisWeek,
+      rate: toRate(metrics.submittedDailyThisWeek),
+    },
+    {
+      key: "weekly",
+      label: "주간 기록",
+      period: `${weekLabel} 주간`,
+      submitted: metrics.submittedThisWeek,
+      rate: toRate(metrics.submittedThisWeek),
+    },
+    {
+      key: "monthly",
+      label: "월간 회고",
+      period: `${metrics.year}년 ${metrics.month}월`,
+      submitted: metrics.submittedMonthlyThisMonth,
+      rate: toRate(metrics.submittedMonthlyThisMonth),
+    },
+  ];
 
   const cards: MetricCard[] = [
     {
@@ -69,14 +101,6 @@ export function AdminOperationalMetrics({
       value: formatAverage(metrics.activeRelationships, metrics.activeCoaches),
       description: "진행 중 코칭 관계 수를 담당 코치 수로 나눈 값입니다.",
       href: "/admin/coaching-genealogy",
-    },
-    {
-      key: "weekly-log-rate",
-      title: "이번 주 주간 기록 제출률",
-      value: submissionRate === null ? "-" : `${submissionRate}%`,
-      description: `${formatWeekLabel(metrics.weekStart, metrics.weekEnd)} · 코칭 대상자 ${metrics.activeCoachees}명 중 ${metrics.submittedThisWeek}명 제출`,
-      href: "/admin/coaching-genealogy",
-      progress: submissionRate ?? undefined,
     },
   ];
 
@@ -119,6 +143,40 @@ export function AdminOperationalMetrics({
             </p>
           </Link>
         ))}
+
+        <Link
+          aria-label="기록 제출률"
+          className="block rounded-card border border-line-base bg-surface-app p-4 transition-colors hover:border-ink-faint"
+          href="/admin/coaching-genealogy"
+        >
+          <p className="text-sm font-medium text-ink-muted">기록 제출률</p>
+          <ul className="mt-2 grid gap-2.5">
+            {recordRates.map((record) => (
+              <li key={record.key}>
+                <div className="flex items-baseline justify-between gap-2">
+                  <span className="text-sm font-semibold text-ink-strong">
+                    {record.label}
+                  </span>
+                  <span className="text-lg font-semibold text-ink-strong">
+                    {record.rate === null ? "-" : `${record.rate}%`}
+                  </span>
+                </div>
+                <ProgressBar
+                  className="mt-1"
+                  showValue={false}
+                  value={record.rate ?? 0}
+                />
+                <p className="mt-1 text-xs leading-5 text-ink-muted">
+                  {record.period} · {metrics.activeCoachees}명 중{" "}
+                  {record.submitted}명
+                </p>
+              </li>
+            ))}
+          </ul>
+          <p className="mt-2 text-xs leading-5 text-ink-faint">
+            코치에게 공유·제출된 기록 기준입니다.
+          </p>
+        </Link>
       </div>
     </section>
   );
