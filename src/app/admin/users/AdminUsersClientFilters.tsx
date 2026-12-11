@@ -121,13 +121,32 @@ export function AdminUsersClientFilters({
   const [search, setSearch] = useState("");
   const [role, setRole] = useState("all");
   const [status, setStatus] = useState("all");
-  const [sortKey, setSortKey] = useState<SortKey>("created_at");
-  const [sortDirection, setSortDirection] = useState<SortDirection>("desc");
+  const [sort, setSort] = useState<{ key: SortKey; direction: SortDirection }>({
+    key: "created_at",
+    direction: "desc",
+  });
+  const sortKey = sort.key;
+  const sortDirection = sort.direction;
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState<(typeof PAGE_SIZE_OPTIONS)[number]>(10);
   const [filteredCount, setFilteredCount] = useState(totalCount);
 
   const normalizedSearch = useMemo(() => search.trim().toLowerCase(), [search]);
+  // 검색어가 역할 이름(예: "코치") 또는 역할 값(예: "coach")과 정확히 같으면
+  // 글자 포함 검색 대신 그 역할을 가진 회원만 찾는다. ("코치"가 "코치이"까지 찾는 문제 방지)
+  const searchedRole = useMemo(() => {
+    if (normalizedSearch.length === 0) {
+      return null;
+    }
+
+    const matchedOption = roleOptions.find((option) =>
+      [option.value, option.label, t(`roles.${option.value}`, option.label)].some(
+        (name) => name.trim().toLowerCase() === normalizedSearch,
+      ),
+    );
+
+    return matchedOption?.value ?? null;
+  }, [normalizedSearch, roleOptions, t]);
   const totalPages = Math.max(1, Math.ceil(filteredCount / pageSize));
 
   useEffect(() => {
@@ -147,7 +166,10 @@ export function AdminUsersClientFilters({
       const rowRoles = row.dataset.roles?.split(",").filter(Boolean) ?? [];
       const rowStatus = row.dataset.status ?? "";
       const matchesSearch =
-        normalizedSearch.length === 0 || rowSearch.includes(normalizedSearch);
+        normalizedSearch.length === 0 ||
+        (searchedRole
+          ? rowRoles.includes(searchedRole)
+          : rowSearch.includes(normalizedSearch));
       const matchesRole = role === "all" || rowRoles.includes(role);
       const matchesStatus = status === "all" || rowStatus === status;
 
@@ -171,6 +193,9 @@ export function AdminUsersClientFilters({
       const isVisible = visibleRows.has(row);
 
       row.hidden = !isVisible;
+      // 행의 block / lg:table-row 클래스가 hidden 속성의 display:none을 덮어쓰므로,
+      // 인라인 스타일로 직접 숨겨야 실제 화면에서 사라진다.
+      row.style.display = isVisible ? "" : "none";
 
       if (!isVisible) {
         closeRowDetails(row);
@@ -178,17 +203,40 @@ export function AdminUsersClientFilters({
     }
 
     setFilteredCount(matchingRows.length);
-  }, [currentPage, normalizedSearch, pageSize, role, sortDirection, sortKey, status]);
+  }, [
+    currentPage,
+    normalizedSearch,
+    pageSize,
+    role,
+    searchedRole,
+    sortDirection,
+    sortKey,
+    status,
+  ]);
 
   useEffect(() => {
     const headers = getSortableHeaders();
 
     for (const header of headers) {
       const headerSortKey = header.dataset.adminUserSort;
-      const label = header.dataset.sortLabel ?? header.textContent?.trim() ?? "";
       const isActive = headerSortKey === sortKey;
+      // 버튼 안의 열 이름(React가 그린 내용)은 그대로 두고, 정렬 화살표만 별도 요소로 표시한다.
+      let indicator = header.querySelector<HTMLSpanElement>(
+        "[data-admin-user-sort-indicator]",
+      );
 
-      header.textContent = `${label}${isActive ? (sortDirection === "asc" ? " ↑" : " ↓") : ""}`;
+      if (!indicator) {
+        indicator = document.createElement("span");
+        indicator.dataset.adminUserSortIndicator = "";
+        indicator.setAttribute("aria-hidden", "true");
+        header.appendChild(indicator);
+      }
+
+      indicator.textContent = isActive
+        ? sortDirection === "asc"
+          ? " ↑"
+          : " ↓"
+        : "";
       header.setAttribute(
         "aria-sort",
         isActive
@@ -209,17 +257,14 @@ export function AdminUsersClientFilters({
           return;
         }
 
-        setSortKey((currentSortKey) => {
-          if (currentSortKey === nextSortKey) {
-            setSortDirection((currentDirection) =>
-              currentDirection === "asc" ? "desc" : "asc",
-            );
-            return currentSortKey;
-          }
-
-          setSortDirection("asc");
-          return nextSortKey;
-        });
+        setSort((currentSort) =>
+          currentSort.key === nextSortKey
+            ? {
+                key: currentSort.key,
+                direction: currentSort.direction === "asc" ? "desc" : "asc",
+              }
+            : { key: nextSortKey, direction: "asc" },
+        );
       };
 
       header.addEventListener("click", listener);
