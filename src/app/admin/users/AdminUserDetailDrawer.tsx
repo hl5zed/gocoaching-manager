@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { FormEvent, SyntheticEvent } from "react";
 import { ConfirmSubmitButton } from "@/components/ConfirmSubmitButton";
 import { I18nText } from "@/lib/i18n/I18nProvider";
@@ -982,6 +982,31 @@ function ProfileUpdateForm({
   const [isSaving, setIsSaving] = useState(false);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [savedAt, setSavedAt] = useState<Date | null>(null);
+  const [isJustSaved, setIsJustSaved] = useState(false);
+
+  // 저장 직후 버튼을 잠깐 "저장 완료"로 보여 준 뒤 원래 문구로 돌린다.
+  useEffect(() => {
+    if (!isJustSaved) {
+      return;
+    }
+
+    const timer = window.setTimeout(() => setIsJustSaved(false), 3000);
+
+    return () => window.clearTimeout(timer);
+  }, [isJustSaved]);
+
+  // 저장 후 입력을 다시 고치면 "저장됨" 표시를 지워 저장 안 된 수정과 헷갈리지 않게 한다.
+  function clearSaveFeedback() {
+    if (!savedAt && !saveMessage && !saveError) {
+      return;
+    }
+
+    setIsJustSaved(false);
+    setSavedAt(null);
+    setSaveMessage(null);
+    setSaveError(null);
+  }
 
   function handleOptionsToggle(event: SyntheticEvent<HTMLDetailsElement>) {
     if (!event.currentTarget.open || optionsPayload || isLoadingOptions) {
@@ -1006,6 +1031,8 @@ function ProfileUpdateForm({
     setIsSaving(true);
     setSaveMessage(null);
     setSaveError(null);
+    setSavedAt(null);
+    setIsJustSaved(false);
 
     try {
       const formData = new FormData(event.currentTarget);
@@ -1038,6 +1065,8 @@ function ProfileUpdateForm({
       const nextDetail = (await detailResponse.json()) as DetailPayload;
       onUserUpdated(nextDetail.user);
       setSaveMessage(payload.message ?? "회원 정보가 수정되었습니다.");
+      setSavedAt(new Date());
+      setIsJustSaved(true);
     } catch (error) {
       setSaveError(
         error instanceof Error
@@ -1096,6 +1125,8 @@ function ProfileUpdateForm({
       {options ? (
       <form
         className="grid gap-4 border-t border-line-base p-4"
+        onChange={clearSaveFeedback}
+        onReset={clearSaveFeedback}
         onSubmit={handleSubmit}
       >
         <input name="intent" type="hidden" value="update_profile" />
@@ -1224,13 +1255,15 @@ function ProfileUpdateForm({
           </div>
         </fieldset>
 
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
-            className="rounded-control bg-navy-900 px-4 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-60"
+            className={`rounded-control px-4 py-2 text-sm font-semibold text-white transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
+              isJustSaved ? "bg-emerald-600" : "bg-navy-900"
+            }`}
             disabled={isSaving}
             type="submit"
           >
-            {isSaving ? "저장 중..." : "회원 정보 저장"}
+            {isSaving ? "저장 중..." : isJustSaved ? "✓ 저장 완료" : "회원 정보 저장"}
           </button>
           <button
             className="rounded-control border border-line-base px-4 py-2 text-sm font-medium text-ink-base"
@@ -1238,6 +1271,19 @@ function ProfileUpdateForm({
           >
             수정 취소
           </button>
+          <p aria-live="polite" className="text-xs" role="status">
+            {savedAt ? (
+              <span className="text-emerald-700">
+                저장되었습니다 ·{" "}
+                {savedAt.toLocaleTimeString("ko-KR", {
+                  hour: "numeric",
+                  minute: "2-digit",
+                })}
+              </span>
+            ) : saveError ? (
+              <span className="text-red-700">저장하지 못했습니다: {saveError}</span>
+            ) : null}
+          </p>
         </div>
       </form>
       ) : null}
