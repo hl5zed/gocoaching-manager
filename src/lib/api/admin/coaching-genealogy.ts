@@ -891,6 +891,147 @@ function applyRelationshipScopeFilter<T extends { or: (filter: string) => T }>(
   return query.or(scopedFilters.join(",")) as T;
 }
 
+const RELATIONSHIP_SELECT_COLUMNS =
+  "id, coach_profile_id, coachee_profile_id, status, scope_type, scope_id, created_at, updated_at";
+
+/** profileMatchesScope와 같은 기준: 범위 유형 → profiles 소속 칼럼 */
+const SCOPE_AFFILIATION_COLUMN: Partial<Record<ScopeType, string>> = {
+  country: "country_id",
+  region: "region_id",
+  organization: "organization_id",
+  church: "church_id",
+};
+
+/** 코치·코치이 id 목록을 나눠 조회할 때 한 요청에 넣는 최대 id 수 (URL 길이 제한 대비) */
+const RELATIONSHIP_PROFILE_CHUNK_SIZE = 100;
+
+/**
+ * 관리자 범위에 해당하는 코칭 관계를 조회한다.
+ * relationshipMatchesScope(배정·종료 판정)와 같은 기준으로,
+ * ① 관계에 저장된 범위가 관리자 범위와 같거나
+ * ② 코치·코치이 중 한 명이라도 관리자 범위 소속이면 포함한다.
+ * 그래서 global이나 하위 범위로 저장된 관계도 범위 관리자 화면에 보인다.
+ */
+async function loadRelationshipsForScopes({
+  client,
+  scopes,
+  status,
+  coachProfileId,
+}: {
+  client: ServiceClient;
+  scopes: AuthRoleScope[];
+  status: CoachingRelationshipStatus;
+  coachProfileId: string | null;
+}): Promise<{ data: RelationshipRow[]; error: string | null }> {
+  const buildQuery = () => {
+    let query = client
+      .from("coaching_relationships")
+      .select(RELATIONSHIP_SELECT_COLUMNS)
+      .eq("status", status)
+      .is("deleted_at", null);
+
+    if (coachProfileId) {
+      query = query.eq("coach_profile_id", coachProfileId);
+    }
+
+    return query;
+  };
+
+  if (
+    scopes.some(
+      (scope) => scope.role === "super_admin" || scope.scope_type === "global",
+    )
+  ) {
+    const { data, error } = await buildQuery();
+
+    return {
+      data: (data ?? []) as RelationshipRow[],
+      error: error?.message ?? null,
+    };
+  }
+
+  const affiliationFilters = uniqueValues(
+    scopes.map((scope) => {
+      const column = SCOPE_AFFILIATION_COLUMN[scope.scope_type];
+      const scopeId = normalizeUuidFilter(scope.scope_id);
+
+      return column && scopeId ? `${column}.eq.${scopeId}` : null;
+    }),
+  );
+
+  const loadInScopeProfileIds = async (): Promise<{
+    ids: string[];
+    error: string | null;
+  }> => {
+    if (affiliationFilters.length === 0) {
+      return { ids: [], error: null };
+    }
+
+    const { data, error } = await client
+      .from("profiles")
+      .select("id")
+      .or(affiliationFilters.join(","))
+      .is("deleted_at", null);
+
+    return {
+      ids: ((data ?? []) as Array<{ id: string }>).map((row) => row.id),
+      error: error?.message ?? null,
+    };
+  };
+
+  const [exactResult, profileIdsResult] = await Promise.all([
+    applyRelationshipScopeFilter(buildQuery(), scopes),
+    loadInScopeProfileIds(),
+  ]);
+
+  if (exactResult.error || profileIdsResult.error) {
+    return {
+      data: [],
+      error: exactResult.error?.message ?? profileIdsResult.error,
+    };
+  }
+
+  const chunks: string[][] = [];
+
+  for (
+    let index = 0;
+    index < profileIdsResult.ids.length;
+    index += RELATIONSHIP_PROFILE_CHUNK_SIZE
+  ) {
+    chunks.push(
+      profileIdsResult.ids.slice(index, index + RELATIONSHIP_PROFILE_CHUNK_SIZE),
+    );
+  }
+
+  const chunkResults = await Promise.all(
+    chunks.map((chunk) => {
+      const idList = chunk.join(",");
+
+      return buildQuery().or(
+        `coach_profile_id.in.(${idList}),coachee_profile_id.in.(${idList})`,
+      );
+    }),
+  );
+
+  const merged = new Map<string, RelationshipRow>();
+
+  for (const row of (exactResult.data ?? []) as RelationshipRow[]) {
+    merged.set(row.id, row);
+  }
+
+  for (const result of chunkResults) {
+    if (result.error) {
+      return { data: [], error: result.error.message };
+    }
+
+    for (const row of (result.data ?? []) as RelationshipRow[]) {
+      merged.set(row.id, row);
+    }
+  }
+
+  return { data: Array.from(merged.values()), error: null };
+}
+
 function relationshipMatchesScope(
   relationship: RelationshipRow,
   coach: ProfileRow | undefined,
@@ -2246,33 +2387,18 @@ export async function getAdminCoachingGenealogy(
   }
 
   try {
-    let relationshipQuery = client
-      .from("coaching_relationships")
-      .select(
-        "id, coach_profile_id, coachee_profile_id, status, scope_type, scope_id, created_at, updated_at",
-      )
-      .eq("status", filters.status)
-      .is("deleted_at", null);
-
-    if (filters.coachProfileId) {
-      relationshipQuery = relationshipQuery.eq(
-        "coach_profile_id",
-        filters.coachProfileId,
-      );
-    }
-
-    relationshipQuery = applyRelationshipScopeFilter(
-      relationshipQuery,
-      access.scopes,
-    );
-
     const { data: relationshipData, error: relationshipError } =
-      await relationshipQuery;
-    perf?.mark("data.relationships_query", relationshipData?.length ?? 0);
+      await loadRelationshipsForScopes({
+        client,
+        scopes: access.scopes,
+        status: filters.status,
+        coachProfileId: filters.coachProfileId,
+      });
+    perf?.mark("data.relationships_query", relationshipData.length);
 
     if (relationshipError) {
       console.error("[COACHING_GENEALOGY_RELATIONSHIP_QUERY_FAILED]", {
-        message: relationshipError.message,
+        message: relationshipError,
       });
       return {
         ok: false,
@@ -2284,27 +2410,23 @@ export async function getAdminCoachingGenealogy(
       };
     }
 
-    const relationships = (relationshipData ?? []) as RelationshipRow[];
+    const relationships = relationshipData;
     let candidateRelationships: RelationshipRow[] = relationships;
 
     // 코치를 선택하면 위 조회가 그 코치의 관계로 좁혀지므로,
     // 다른 코치가 담당하는 코치이가 "미배정"으로 보이지 않도록 후보 계산용 관계는 따로 조회한다.
     if (filters.coachProfileId) {
       const { data: allRelationshipData, error: allRelationshipError } =
-        await applyRelationshipScopeFilter(
-          client
-            .from("coaching_relationships")
-            .select(
-              "id, coach_profile_id, coachee_profile_id, status, scope_type, scope_id, created_at, updated_at",
-            )
-            .eq("status", filters.status)
-            .is("deleted_at", null),
-          access.scopes,
-        );
+        await loadRelationshipsForScopes({
+          client,
+          scopes: access.scopes,
+          status: filters.status,
+          coachProfileId: null,
+        });
 
       if (allRelationshipError) {
         console.error("[COACHING_GENEALOGY_CANDIDATE_RELATIONSHIP_QUERY_FAILED]", {
-          message: allRelationshipError.message,
+          message: allRelationshipError,
         });
         return {
           ok: false,
@@ -2316,7 +2438,7 @@ export async function getAdminCoachingGenealogy(
         };
       }
 
-      candidateRelationships = (allRelationshipData ?? []) as RelationshipRow[];
+      candidateRelationships = allRelationshipData;
     }
 
     const assignData = await loadAssignData({
