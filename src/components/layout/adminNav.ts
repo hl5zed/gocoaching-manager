@@ -42,12 +42,37 @@ export const ADMIN_SETTINGS_NAV_SECTION: SidebarNavSection = {
   ],
 };
 
-/** 역할에 맞는 관리자 사이드바 구성. 최고관리자면 「관리」 다음에 소속·설정 구역을 넣는다. */
-export function getAdminNavSections(roles: readonly UserRole[]): SidebarNavSection[] {
-  if (!roles.includes("super_admin")) {
-    return ADMIN_NAV;
+/**
+ * 코치·코칭 대상자 역할을 함께 가진 관리자에게 보이는 개인 작업공간 메뉴.
+ * 메뉴 표시용일 뿐이며, 각 페이지의 접근 판정은 그대로 각 페이지/미들웨어가 담당한다.
+ */
+function getPersonalWorkspaceNavSection(roles: readonly UserRole[]): SidebarNavSection | null {
+  const items: SidebarNavSection["items"] = [];
+
+  if (roles.includes("coach")) {
+    items.push({ href: "/coach", label: "코치 작업공간", icon: "dashboard", exact: true });
   }
 
+  if (roles.includes("coach") || roles.includes("coachee")) {
+    items.push({ href: "/my-coaching/moksilgi", label: "나의 목실기", icon: "report" });
+  }
+
+  return items.length > 0 ? { title: "나의 코칭", items } : null;
+}
+
+/**
+ * 역할에 맞는 관리자 사이드바 구성.
+ * 최고관리자면 「관리」 다음에 소속·설정 구역을 넣고,
+ * 코치·코칭 대상자 역할도 있으면 「계정」 앞에 나의 코칭 구역을 넣는다.
+ */
+export function getAdminNavSections(roles: readonly UserRole[]): SidebarNavSection[] {
   const [managementSection, ...restSections] = ADMIN_NAV;
-  return [managementSection, ADMIN_SETTINGS_NAV_SECTION, ...restSections];
+  const personalSection = getPersonalWorkspaceNavSection(roles);
+
+  return [
+    managementSection,
+    ...(roles.includes("super_admin") ? [ADMIN_SETTINGS_NAV_SECTION] : []),
+    ...(personalSection ? [personalSection] : []),
+    ...restSections,
+  ];
 }
