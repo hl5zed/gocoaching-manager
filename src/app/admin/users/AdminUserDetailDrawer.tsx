@@ -146,14 +146,6 @@ function getRoleActiveLabel(roleItem: AdminUserSummary["roles"][number]) {
   return isActiveRole(roleItem) ? "활성" : "비활성";
 }
 
-function formatScopeSummary(roles: AdminUserSummary["roles"]) {
-  if (roles.length === 0) {
-    return "미등록";
-  }
-
-  return Array.from(new Set(roles.map(formatRoleScope))).join(", ");
-}
-
 function formatRoleScope(roleItem: AdminUserSummary["roles"][number]) {
   return roleItem.scope_name
     ? `${getScopeTypeLabel(roleItem.scope_type)}: ${roleItem.scope_name}`
@@ -211,11 +203,13 @@ function isLookupScopeType(scopeType: ScopeType | "") {
 
 function ScopeIdField({
   isLoadingOptions,
+  onLabelChange,
   optionsPayload,
   optionsError,
   scopeType,
 }: {
   isLoadingOptions: boolean;
+  onLabelChange?: (label: string) => void;
   optionsPayload: AdminUsersOptionsPayload | null;
   optionsError: string | null;
   scopeType: ScopeType | "";
@@ -268,8 +262,18 @@ function ScopeIdField({
               }));
 
     return (
-      <select className={sharedClassName} name="scope_id" required>
-        <option value="">권한을 적용할 범위를 선택하세요</option>
+      <select
+        className={sharedClassName}
+        name="scope_id"
+        onChange={(event) => {
+          const selectedOption = lookupOptions.find(
+            (option) => option.id === event.target.value,
+          );
+          onLabelChange?.(selectedOption?.label ?? "");
+        }}
+        required
+      >
+        <option value="">적용할 곳을 선택하세요</option>
         {lookupOptions.map((option) => (
           <option key={option.id} value={option.id}>
             {option.label}
@@ -283,6 +287,7 @@ function ScopeIdField({
     <input
       className={sharedClassName}
       name="scope_id"
+      onChange={(event) => onLabelChange?.(event.target.value.trim())}
       placeholder={
         optionsError
           ? "목록을 불러오지 못했습니다. 범위 ID를 입력하세요."
@@ -309,75 +314,42 @@ function DetailValue({
   );
 }
 
-function RoleChangeForm({ user }: { user: AdminUserSummary }) {
-  const representativeRole = getRepresentativeRole(user);
+const ROLE_DESCRIPTIONS: Partial<Record<UserRole, string>> = {
+  country_admin: "국가 안의 회원과 기록을 관리합니다.",
+  organization_admin: "기관 안의 회원과 기록을 관리합니다.",
+  church_admin: "교회 안의 회원과 기록을 관리합니다.",
+  group_leader: "그룹 구성원을 돌보고 관리합니다.",
+  coach_maker: "코치를 세우고 코칭 관계를 배정합니다.",
+  coach: "코치이를 코칭합니다.",
+  coachee: "코칭을 받는 회원입니다.",
+};
+const ROLE_FIELD_CLASS_NAME =
+  "rounded-md border border-line-base bg-surface-card px-2 py-1.5 font-sans text-xs tracking-normal disabled:bg-surface-sunken disabled:text-ink-faint";
+const SECONDARY_BUTTON_CLASS_NAME =
+  "rounded-md border border-line-base bg-surface-card px-2.5 py-1.5 text-xs font-medium text-ink-base hover:bg-surface-app disabled:cursor-not-allowed disabled:opacity-60";
+const PRIMARY_BUTTON_CLASS_NAME =
+  "rounded-md bg-navy-900 px-3 py-1.5 text-xs font-semibold text-white disabled:cursor-not-allowed disabled:opacity-60";
+// ConfirmSubmitButton은 공용 Button의 secondary 배경/글자색이 먼저 붙으므로 우선순위를 높인다.
+const PRIMARY_CONFIRM_BUTTON_CLASS_NAME =
+  "!min-h-0 !rounded-md !border-navy-900 !bg-navy-900 !px-3 !py-1.5 !text-xs !text-white !shadow-none";
 
-  if (!representativeRole || representativeRole.role === "super_admin") {
-    return (
-      <p className="text-xs text-ink-faint">
-        super_admin 역할은 이 화면에서 변경할 수 없습니다.
-      </p>
-    );
-  }
+type AdminUserRoleItem = AdminUserSummary["roles"][number];
 
-  const existingOtherRoles = new Set(
-    user.roles
-      .filter((roleItem) => roleItem.id !== representativeRole.id && isActiveRole(roleItem))
-      .map((roleItem) => roleItem.role),
-  );
-  const roleOptions = MANAGEABLE_USER_ROLES.filter(
-    (userRole) => userRole === representativeRole.role || !existingOtherRoles.has(userRole),
-  );
+function getUserDisplayName(user: AdminUserSummary) {
+  const fullName = user.full_name?.trim();
+  const displayName = user.display_name?.trim();
 
-  return (
-    <div className="grid gap-2 rounded-md border border-dashed border-line-base bg-surface-card p-3">
-      <p className="text-xs leading-5 text-ink-faint">
-        역할만 변경되며 기존 권한 범위는 유지됩니다. 범위 변경이 필요하면
-        권한을 다시 추가하거나 수정하세요.
-      </p>
-      <form action="/api/admin/users" className="flex flex-wrap items-center gap-2" method="post">
-        <input name="intent" type="hidden" value="update_role" />
-        <input name="profile_id" type="hidden" value={user.id} />
-        <input name="role_id" type="hidden" value={representativeRole.id} />
-        <select
-          className="rounded-md border border-line-base px-2 py-1.5 font-sans text-xs tracking-normal"
-          defaultValue={representativeRole.role}
-          name="role"
-        >
-          {roleOptions.map((userRole) => (
-            <option key={userRole} value={userRole}>
-              {getRoleLabel(userRole)}
-            </option>
-          ))}
-        </select>
-        <button
-          className="rounded-md border border-line-base px-2.5 py-1.5 text-xs font-medium text-ink-base"
-          type="submit"
-        >
-          역할 변경
-        </button>
-      </form>
-    </div>
-  );
+  return fullName || displayName || formatEmail(user.email);
 }
 
-function RoleScopeChangeForm({ user }: { user: AdminUserSummary }) {
-  const editableRoles = user.roles.filter((roleItem) => roleItem.role !== "super_admin");
-  const [selectedRoleId, setSelectedRoleId] = useState("");
-  const [selectedScopeType, setSelectedScopeType] = useState<ScopeType | "">("");
+function useScopeOptions() {
   const [optionsPayload, setOptionsPayload] =
     useState<AdminUsersOptionsPayload | null>(null);
   const [isLoadingOptions, setIsLoadingOptions] = useState(false);
   const [optionsError, setOptionsError] = useState<string | null>(null);
-  const selectedRoleItem = editableRoles.find((roleItem) => roleItem.id === selectedRoleId);
-  const allowedScopeTypes = selectedRoleItem
-    ? ROLE_SCOPE_RULES[selectedRoleItem.role] ?? []
-    : [];
 
-  function handleScopeTypeChange(nextScopeType: ScopeType | "") {
-    setSelectedScopeType(nextScopeType);
-
-    if (!isLookupScopeType(nextScopeType) || optionsPayload || isLoadingOptions) {
+  function ensureOptions(scopeType: ScopeType | "") {
+    if (!isLookupScopeType(scopeType) || optionsPayload || isLoadingOptions) {
       return;
     }
 
@@ -387,200 +359,196 @@ function RoleScopeChangeForm({ user }: { user: AdminUserSummary }) {
     void loadAdminUsersOptions()
       .then(setOptionsPayload)
       .catch(() => {
-        setOptionsError("권한 범위 선택값을 불러오지 못했습니다.");
+        setOptionsError("적용 범위 목록을 불러오지 못했습니다.");
       })
       .finally(() => {
         setIsLoadingOptions(false);
       });
   }
 
-  if (editableRoles.length === 0 || user.roles.some((roleItem) => roleItem.role === "super_admin")) {
-    return null;
-  }
+  return { ensureOptions, isLoadingOptions, optionsError, optionsPayload };
+}
+
+function RoleScopeEditor({
+  onCancel,
+  roleItem,
+  user,
+}: {
+  onCancel: () => void;
+  roleItem: AdminUserRoleItem;
+  user: AdminUserSummary;
+}) {
+  const allowedScopeTypes = ROLE_SCOPE_RULES[roleItem.role] ?? [];
+  const [selectedScopeType, setSelectedScopeType] = useState<ScopeType | "">("");
+  const { ensureOptions, isLoadingOptions, optionsError, optionsPayload } =
+    useScopeOptions();
 
   return (
     <form
       action="/api/admin/users"
-      className="grid gap-2 rounded-md border border-dashed border-line-base bg-surface-card p-3"
+      className="grid gap-3 rounded-md border border-line-soft bg-surface-app p-3"
       method="post"
     >
       <input name="intent" type="hidden" value="update_role_scope" />
       <input name="profile_id" type="hidden" value={user.id} />
-      <p className="text-xs font-semibold text-ink-base">권한 범위 변경</p>
-      <p className="text-xs leading-5 text-ink-faint">
-        역할 종류와 활성 상태는 그대로 두고 권한 범위만 바꿉니다. 범위가
-        &quot;전체&quot;로 되어 있어 재활성화가 안 되는 역할도 여기서 범위를 지정한 뒤
-        재활성화할 수 있습니다.
-      </p>
+      <input name="role_id" type="hidden" value={roleItem.id} />
+      <div>
+        <p className="text-xs font-semibold text-ink-base">적용 범위 바꾸기</p>
+        <p className="mt-1 text-xs leading-5 text-ink-faint">
+          현재 범위: {formatRoleScope(roleItem)}. 역할 종류와 사용 상태는 그대로
+          두고 범위만 바뀝니다.
+        </p>
+      </div>
       <div className="flex flex-wrap items-start gap-2">
         <select
-          className="rounded-md border border-line-base px-2 py-1.5 font-sans text-xs tracking-normal"
-          name="role_id"
+          aria-label="새 범위 종류"
+          className={ROLE_FIELD_CLASS_NAME}
+          name="scope_type"
           onChange={(event) => {
-            setSelectedRoleId(event.target.value);
-            setSelectedScopeType("");
+            const nextScopeType = event.target.value as ScopeType | "";
+            setSelectedScopeType(nextScopeType);
+            ensureOptions(nextScopeType);
           }}
           required
-          value={selectedRoleId}
-        >
-          <option value="">변경할 역할 선택</option>
-          {editableRoles.map((roleItem) => (
-            <option key={roleItem.id} value={roleItem.id}>
-              {`${getRoleLabel(roleItem.role)} · ${formatRoleScope(
-                roleItem,
-              )} · ${getRoleActiveLabel(roleItem)}`}
-            </option>
-          ))}
-        </select>
-        <select
-          className="rounded-md border border-line-base px-2 py-1.5 font-sans text-xs tracking-normal disabled:bg-surface-sunken disabled:text-ink-faint"
-          disabled={!selectedRoleItem}
-          name="scope_type"
-          onChange={(event) => handleScopeTypeChange(event.target.value as ScopeType | "")}
-          required={Boolean(selectedRoleItem)}
           value={selectedScopeType}
         >
-          <option value="">
-            {selectedRoleItem ? "새 권한 범위 선택" : "역할을 먼저 선택하세요"}
-          </option>
+          <option value="">범위 종류 선택</option>
           {allowedScopeTypes.map((scopeType) => (
             <option key={scopeType} value={scopeType}>
-              {formatScope(scopeType, null)}
+              {getScopeTypeLabel(scopeType)}
             </option>
           ))}
         </select>
-        <ScopeIdField
-          isLoadingOptions={isLoadingOptions}
-          optionsError={optionsError}
-          optionsPayload={optionsPayload}
-          scopeType={selectedScopeType}
-        />
+        {selectedScopeType ? (
+          <ScopeIdField
+            isLoadingOptions={isLoadingOptions}
+            optionsError={optionsError}
+            optionsPayload={optionsPayload}
+            scopeType={selectedScopeType}
+          />
+        ) : null}
+      </div>
+      <div className="flex flex-wrap justify-end gap-2">
+        <button className={SECONDARY_BUTTON_CLASS_NAME} onClick={onCancel} type="button">
+          취소
+        </button>
         <ConfirmSubmitButton
-          className="rounded-md border border-line-base px-2.5 py-1.5 text-xs font-medium text-ink-base"
-          confirmDescription={`${formatEmail(user.email)} 회원의 ${
-            selectedRoleItem ? getRoleLabel(selectedRoleItem.role) : "선택한"
-          } 역할 권한 범위를 변경합니다. 관리자 역할은 새 범위의 사용자와 기록에 접근하게 됩니다.`}
-          confirmTitle="권한 범위를 변경하시겠습니까?"
+          className={PRIMARY_CONFIRM_BUTTON_CLASS_NAME}
+          confirmDescription={`${getUserDisplayName(user)} 님의 ${getRoleLabel(
+            roleItem.role,
+          )} 역할 적용 범위를 바꿉니다. 관리자 역할은 새 범위의 회원과 기록에 접근하게 됩니다.`}
+          confirmTitle="적용 범위를 바꾸시겠습니까?"
           disabled={isLoadingOptions}
           type="submit"
         >
-          범위 변경
+          범위 저장
         </ConfirmSubmitButton>
       </div>
     </form>
   );
 }
 
-function RoleAddForm({ user }: { user: AdminUserSummary }) {
-  const hasProtectedRole = user.roles.some((roleItem) => roleItem.role === "super_admin");
-  const existingRoles = new Set(user.roles.map((roleItem) => roleItem.role));
-  const roleOptions = MANAGEABLE_USER_ROLES.filter(
-    (userRole) => !existingRoles.has(userRole),
+function RoleSwapEditor({
+  onCancel,
+  roleItem,
+  user,
+}: {
+  onCancel: () => void;
+  roleItem: AdminUserRoleItem;
+  user: AdminUserSummary;
+}) {
+  const [selectedRole, setSelectedRole] = useState<UserRole>(roleItem.role);
+  const existingOtherRoles = new Set(
+    user.roles
+      .filter((otherRole) => otherRole.id !== roleItem.id && isActiveRole(otherRole))
+      .map((otherRole) => otherRole.role),
   );
-  const [selectedRole, setSelectedRole] = useState<UserRole | "">("");
-  const [selectedScopeType, setSelectedScopeType] = useState<ScopeType | "">("");
-  const [optionsPayload, setOptionsPayload] =
-    useState<AdminUsersOptionsPayload | null>(null);
-  const [isLoadingOptions, setIsLoadingOptions] = useState(false);
-  const [optionsError, setOptionsError] = useState<string | null>(null);
-  const allowedScopeTypes = selectedRole
-    ? ROLE_SCOPE_RULES[selectedRole] ?? []
-    : [];
+  const swapOptions = MANAGEABLE_USER_ROLES.filter(
+    (userRole) =>
+      userRole !== roleItem.role &&
+      !existingOtherRoles.has(userRole) &&
+      (ROLE_SCOPE_RULES[userRole] ?? []).includes(roleItem.scope_type),
+  );
+  const currentScopeLabel = formatRoleScope(roleItem);
 
-  function handleScopeTypeChange(nextScopeType: ScopeType | "") {
-    setSelectedScopeType(nextScopeType);
-
-    if (!isLookupScopeType(nextScopeType) || optionsPayload || isLoadingOptions) {
-      return;
-    }
-
-    setIsLoadingOptions(true);
-    setOptionsError(null);
-
-    void loadAdminUsersOptions()
-      .then(setOptionsPayload)
-      .catch(() => {
-        setOptionsError("권한 범위 선택값을 불러오지 못했습니다.");
-      })
-      .finally(() => {
-        setIsLoadingOptions(false);
-      });
+  if (roleItem.scope_type === "global") {
+    return (
+      <div className="grid gap-2 rounded-md border border-line-soft bg-surface-app p-3 text-xs leading-5 text-ink-muted">
+        <p>
+          적용 범위가 &quot;전체&quot;인 역할은 바로 바꿀 수 없습니다. 먼저 [범위
+          바꾸기]로 범위를 지정하세요.
+        </p>
+        <div className="flex justify-end">
+          <button className={SECONDARY_BUTTON_CLASS_NAME} onClick={onCancel} type="button">
+            닫기
+          </button>
+        </div>
+      </div>
+    );
   }
 
-  if (hasProtectedRole) {
-    return null;
-  }
-
-  if (roleOptions.length === 0) {
-    return <p className="text-xs text-ink-faint">추가로 부여할 수 있는 역할이 없습니다.</p>;
+  if (swapOptions.length === 0) {
+    return (
+      <div className="grid gap-2 rounded-md border border-line-soft bg-surface-app p-3 text-xs leading-5 text-ink-muted">
+        <p>
+          현재 범위({currentScopeLabel})에서 바꿀 수 있는 다른 역할이 없습니다.
+          범위를 먼저 바꾸거나 [새 역할 추가]를 사용하세요.
+        </p>
+        <div className="flex justify-end">
+          <button className={SECONDARY_BUTTON_CLASS_NAME} onClick={onCancel} type="button">
+            닫기
+          </button>
+        </div>
+      </div>
+    );
   }
 
   return (
     <form
       action="/api/admin/users"
-      className="grid gap-2 rounded-md border border-dashed border-line-base bg-surface-card p-3"
+      className="grid gap-3 rounded-md border border-line-soft bg-surface-app p-3"
       method="post"
     >
-      <input name="intent" type="hidden" value="add_role" />
+      <input name="intent" type="hidden" value="update_role" />
       <input name="profile_id" type="hidden" value={user.id} />
-      <p className="text-xs leading-5 text-ink-faint">
-        권한 범위는 회원 소속 정보와 다를 수 있습니다. 관리자 권한은 해당
-        범위의 사용자와 기록에 접근할 수 있으므로 신중히 선택하세요.
-        super_admin은 이 화면에서 새로 추가할 수 없습니다.
-      </p>
-      {selectedRole && ADMIN_LEVEL_ROLES.has(selectedRole) ? (
-        <p className="rounded-md border border-amber-100 bg-amber-50 px-2 py-1.5 text-xs leading-5 text-amber-800">
-          관리자 권한은 선택한 범위 안의 관리 기능에 접근할 수 있습니다.
+      <input name="role_id" type="hidden" value={roleItem.id} />
+      <div>
+        <p className="text-xs font-semibold text-ink-base">다른 역할로 바꾸기</p>
+        <p className="mt-1 text-xs leading-5 text-ink-faint">
+          {getRoleLabel(roleItem.role)} 역할이 선택한 역할로 <b>교체</b>됩니다. 적용
+          범위({currentScopeLabel})는 그대로 유지됩니다. 기존 역할을 둔 채 하나 더
+          주려면 [새 역할 추가]를 사용하세요.
         </p>
-      ) : null}
-      <div className="flex flex-wrap items-start gap-2">
-        <select
-          className="rounded-md border border-line-base px-2 py-1.5 font-sans text-xs tracking-normal"
-          name="role"
-          onChange={(event) => {
-            setSelectedRole(event.target.value as UserRole | "");
-            setSelectedScopeType("");
-          }}
-          required
-          value={selectedRole}
-        >
-          <option value="">역할 선택</option>
-          {roleOptions.map((userRole) => (
-            <option key={userRole} value={userRole}>
-              {getRoleLabel(userRole)}
-            </option>
-          ))}
-        </select>
-        <select
-          className="rounded-md border border-line-base px-2 py-1.5 font-sans text-xs tracking-normal disabled:bg-surface-sunken disabled:text-ink-faint"
-          disabled={!selectedRole}
-          name="scope_type"
-          onChange={(event) => handleScopeTypeChange(event.target.value as ScopeType | "")}
-          required={Boolean(selectedRole)}
-          value={selectedScopeType}
-        >
-          <option value="">
-            {selectedRole ? "권한 범위 선택" : "역할을 먼저 선택하세요"}
+      </div>
+      <select
+        aria-label="바꿀 역할"
+        className={ROLE_FIELD_CLASS_NAME}
+        name="role"
+        onChange={(event) => setSelectedRole(event.target.value as UserRole)}
+        value={selectedRole}
+      >
+        <option value={roleItem.role}>{getRoleLabel(roleItem.role)} (현재)</option>
+        {swapOptions.map((userRole) => (
+          <option key={userRole} value={userRole}>
+            {getRoleLabel(userRole)}
           </option>
-          {allowedScopeTypes.map((scopeType) => (
-            <option key={scopeType} value={scopeType}>
-              {formatScope(scopeType, null)}
-            </option>
-          ))}
-        </select>
-        <ScopeIdField
-          isLoadingOptions={isLoadingOptions}
-          optionsError={optionsError}
-          optionsPayload={optionsPayload}
-          scopeType={selectedScopeType}
-        />
-        <button
-          className="rounded-md border border-line-base px-2.5 py-1.5 text-xs font-medium text-ink-base disabled:cursor-not-allowed disabled:opacity-60"
-          disabled={isLoadingOptions}
+        ))}
+      </select>
+      <div className="flex flex-wrap justify-end gap-2">
+        <button className={SECONDARY_BUTTON_CLASS_NAME} onClick={onCancel} type="button">
+          취소
+        </button>
+        <ConfirmSubmitButton
+          className={PRIMARY_CONFIRM_BUTTON_CLASS_NAME}
+          confirmDescription={`${getUserDisplayName(user)} 님의 ${getRoleLabel(
+            roleItem.role,
+          )} 역할을 ${getRoleLabel(selectedRole)} 역할로 바꿉니다. 적용 범위(${currentScopeLabel})는 유지됩니다.`}
+          confirmTitle="역할을 바꾸시겠습니까?"
+          disabled={selectedRole === roleItem.role}
           type="submit"
         >
-          역할 추가
-        </button>
+          역할 바꾸기
+        </ConfirmSubmitButton>
       </div>
     </form>
   );
@@ -590,13 +558,9 @@ function RoleStatusToggleForm({
   roleItem,
   user,
 }: {
-  roleItem: AdminUserSummary["roles"][number];
+  roleItem: AdminUserRoleItem;
   user: AdminUserSummary;
 }) {
-  if (roleItem.role === "super_admin") {
-    return <span className="text-xs text-ink-faint">super_admin 보호</span>;
-  }
-
   const isActive = isActiveRole(roleItem);
   const targetStatus = isActive ? "inactive" : "active";
 
@@ -607,22 +571,354 @@ function RoleStatusToggleForm({
       <input name="role_id" type="hidden" value={roleItem.id} />
       <input name="target_role_status" type="hidden" value={targetStatus} />
       <ConfirmSubmitButton
-        className={`rounded-md border px-2.5 py-1.5 text-xs font-medium ${
+        className={`rounded-md border bg-surface-card px-2.5 py-1.5 text-xs font-medium ${
           isActive ? "border-amber-300 text-amber-700" : "border-emerald-300 text-emerald-700"
         }`}
-        confirmDescription={`${formatEmail(user.email)} 회원의 ${getRoleLabel(
+        confirmDescription={`${getUserDisplayName(user)} 님의 ${getRoleLabel(
           roleItem.role,
-        )} 시스템 역할만 ${isActive ? "비활성화" : "활성화"}합니다.`}
-        confirmTitle={
-          isActive
-            ? "시스템 역할을 비활성화하시겠습니까?"
-            : "시스템 역할을 활성화하시겠습니까?"
-        }
+        )} 역할을 ${
+          isActive ? "사용 중지합니다. 다른 역할과 회원 계정은 그대로 유지됩니다." : "다시 사용합니다."
+        }`}
+        confirmTitle={isActive ? "이 역할을 사용 중지하시겠습니까?" : "이 역할을 다시 사용하시겠습니까?"}
         type="submit"
       >
-        {isActive ? "비활성화" : "재활성화"}
+        {isActive ? "사용 중지" : "다시 사용"}
       </ConfirmSubmitButton>
     </form>
+  );
+}
+
+function RoleCard({
+  isEditLocked,
+  isRepresentative,
+  roleItem,
+  user,
+}: {
+  isEditLocked: boolean;
+  isRepresentative: boolean;
+  roleItem: AdminUserRoleItem;
+  user: AdminUserSummary;
+}) {
+  const [openEditor, setOpenEditor] = useState<"scope" | "swap" | null>(null);
+  const isActive = isActiveRole(roleItem);
+  const isProtected = roleItem.role === "super_admin";
+  const needsScope = !isProtected && roleItem.scope_type === "global";
+  const canEditScope = !isProtected && !isEditLocked;
+  const canSwap = canEditScope && isRepresentative && isActive;
+
+  function toggleEditor(editor: "scope" | "swap") {
+    setOpenEditor((current) => (current === editor ? null : editor));
+  }
+
+  return (
+    <li
+      className={`grid gap-3 rounded-md border p-3 ${
+        isActive
+          ? "border-line-base bg-surface-card"
+          : "border-dashed border-line-base bg-surface-app"
+      }`}
+    >
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <p className="text-sm font-semibold text-ink-strong">
+              {getRoleLabel(roleItem.role)}
+            </p>
+            <span
+              className={`inline-flex rounded-full border px-2 py-0.5 text-[11px] font-medium ${
+                isActive
+                  ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                  : "border-line-base bg-surface-sunken text-ink-muted"
+              }`}
+            >
+              {isActive ? "사용 중" : "사용 중지됨"}
+            </span>
+            {isRepresentative ? (
+              <span className="inline-flex rounded-full border border-line-base bg-surface-app px-2 py-0.5 text-[11px] font-medium text-ink-base">
+                대표 역할
+              </span>
+            ) : null}
+          </div>
+          <p className="mt-1 text-xs text-ink-muted">
+            적용 범위: <span className="text-ink-base">{formatRoleScope(roleItem)}</span>
+          </p>
+        </div>
+        {isProtected ? (
+          <span className="text-xs text-ink-faint">
+            최고 관리자 역할은 이 화면에서 바꿀 수 없습니다.
+          </span>
+        ) : (
+          <div className="flex flex-wrap gap-1.5">
+            {canEditScope ? (
+              <button
+                aria-expanded={openEditor === "scope"}
+                className={SECONDARY_BUTTON_CLASS_NAME}
+                onClick={() => toggleEditor("scope")}
+                type="button"
+              >
+                범위 바꾸기
+              </button>
+            ) : null}
+            {canSwap ? (
+              <button
+                aria-expanded={openEditor === "swap"}
+                className={SECONDARY_BUTTON_CLASS_NAME}
+                onClick={() => toggleEditor("swap")}
+                type="button"
+              >
+                다른 역할로 바꾸기
+              </button>
+            ) : null}
+            <RoleStatusToggleForm roleItem={roleItem} user={user} />
+          </div>
+        )}
+      </div>
+      {needsScope ? (
+        <p className="rounded-md border border-amber-100 bg-amber-50 px-2.5 py-1.5 text-xs leading-5 text-amber-800">
+          적용 범위가 &quot;전체&quot;로 저장된 예전 역할입니다. 다시 사용하거나 다른
+          역할로 바꾸려면 먼저 [범위 바꾸기]로 범위를 지정하세요.
+        </p>
+      ) : null}
+      {openEditor === "scope" ? (
+        <RoleScopeEditor
+          onCancel={() => setOpenEditor(null)}
+          roleItem={roleItem}
+          user={user}
+        />
+      ) : null}
+      {openEditor === "swap" ? (
+        <RoleSwapEditor
+          onCancel={() => setOpenEditor(null)}
+          roleItem={roleItem}
+          user={user}
+        />
+      ) : null}
+    </li>
+  );
+}
+
+function RoleAddPanel({
+  onClose,
+  user,
+}: {
+  onClose: () => void;
+  user: AdminUserSummary;
+}) {
+  const existingRoles = new Set(user.roles.map((roleItem) => roleItem.role));
+  const roleOptions = MANAGEABLE_USER_ROLES.filter(
+    (userRole) => !existingRoles.has(userRole),
+  );
+  const [selectedRole, setSelectedRole] = useState<UserRole | "">("");
+  const [selectedScopeType, setSelectedScopeType] = useState<ScopeType | "">("");
+  const [scopeLabel, setScopeLabel] = useState("");
+  const { ensureOptions, isLoadingOptions, optionsError, optionsPayload } =
+    useScopeOptions();
+  const allowedScopeTypes = selectedRole
+    ? ROLE_SCOPE_RULES[selectedRole] ?? []
+    : [];
+
+  function handleRoleSelect(nextRole: UserRole) {
+    const nextAllowedScopeTypes = ROLE_SCOPE_RULES[nextRole] ?? [];
+    const nextScopeType =
+      nextAllowedScopeTypes.length === 1 ? nextAllowedScopeTypes[0] : "";
+
+    setSelectedRole(nextRole);
+    setSelectedScopeType(nextScopeType);
+    setScopeLabel("");
+    ensureOptions(nextScopeType);
+  }
+
+  function handleScopeTypeChange(nextScopeType: ScopeType | "") {
+    setSelectedScopeType(nextScopeType);
+    setScopeLabel("");
+    ensureOptions(nextScopeType);
+  }
+
+  return (
+    <div className="grid gap-4 rounded-md border border-line-base bg-surface-card p-4">
+      <div>
+        <p className="text-sm font-semibold text-ink-strong">새 역할 추가</p>
+        <p className="mt-1 text-xs leading-5 text-ink-faint">
+          기존 역할은 그대로 두고 역할을 하나 더 줍니다.
+        </p>
+      </div>
+      {roleOptions.length === 0 ? (
+        <div className="grid gap-2">
+          <p className="text-xs text-ink-muted">더 추가할 수 있는 역할이 없습니다.</p>
+          <div className="flex justify-end">
+            <button className={SECONDARY_BUTTON_CLASS_NAME} onClick={onClose} type="button">
+              닫기
+            </button>
+          </div>
+        </div>
+      ) : (
+        <form action="/api/admin/users" className="grid gap-4" method="post">
+          <input name="intent" type="hidden" value="add_role" />
+          <input name="profile_id" type="hidden" value={user.id} />
+          <fieldset className="grid gap-2">
+            <legend className="mb-2 text-xs font-semibold text-ink-base">
+              1. 어떤 역할을 줄까요?
+            </legend>
+            <div className="grid gap-2 sm:grid-cols-2">
+              {roleOptions.map((userRole) => {
+                const isSelected = selectedRole === userRole;
+
+                return (
+                  <label
+                    className={`cursor-pointer rounded-md border px-3 py-2 ${
+                      isSelected
+                        ? "border-navy-900 bg-surface-app ring-1 ring-navy-900"
+                        : "border-line-base hover:bg-surface-app"
+                    }`}
+                    key={userRole}
+                  >
+                    <input
+                      checked={isSelected}
+                      className="sr-only"
+                      name="role"
+                      onChange={() => handleRoleSelect(userRole)}
+                      required
+                      type="radio"
+                      value={userRole}
+                    />
+                    <span className="block text-sm font-semibold text-ink-strong">
+                      {getRoleLabel(userRole)}
+                    </span>
+                    <span className="mt-0.5 block text-xs text-ink-faint">
+                      {ROLE_DESCRIPTIONS[userRole] ?? ""}
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
+          </fieldset>
+          {selectedRole ? (
+            <div className="grid gap-2">
+              <p className="text-xs font-semibold text-ink-base">
+                2. 어디까지 적용할까요?
+              </p>
+              <div className="flex flex-wrap items-start gap-2">
+                <select
+                  aria-label="적용 범위 종류"
+                  className={ROLE_FIELD_CLASS_NAME}
+                  name="scope_type"
+                  onChange={(event) =>
+                    handleScopeTypeChange(event.target.value as ScopeType | "")
+                  }
+                  required
+                  value={selectedScopeType}
+                >
+                  <option value="">범위 종류 선택</option>
+                  {allowedScopeTypes.map((scopeType) => (
+                    <option key={scopeType} value={scopeType}>
+                      {getScopeTypeLabel(scopeType)}
+                    </option>
+                  ))}
+                </select>
+                {selectedScopeType ? (
+                  <ScopeIdField
+                    isLoadingOptions={isLoadingOptions}
+                    onLabelChange={setScopeLabel}
+                    optionsError={optionsError}
+                    optionsPayload={optionsPayload}
+                    scopeType={selectedScopeType}
+                  />
+                ) : null}
+              </div>
+              <p className="text-xs leading-5 text-ink-faint">
+                참고: 회원 소속은 {displayProfileValue(user.church_name ?? user.organization_name)}
+                입니다. 적용 범위는 소속과 달라도 됩니다.
+              </p>
+            </div>
+          ) : null}
+          {selectedRole && selectedScopeType ? (
+            <div className="grid gap-2">
+              <p className="text-xs font-semibold text-ink-base">3. 확인</p>
+              <p className="rounded-md bg-surface-app px-3 py-2 text-xs leading-5 text-ink-base">
+                {getUserDisplayName(user)} 님에게{" "}
+                <b>{getRoleLabel(selectedRole)}</b> 역할을{" "}
+                <b>
+                  {getScopeTypeLabel(selectedScopeType)}
+                  {scopeLabel ? ` "${scopeLabel}"` : ""}
+                </b>{" "}
+                범위로 추가합니다.
+              </p>
+              {ADMIN_LEVEL_ROLES.has(selectedRole) ? (
+                <p className="rounded-md border border-amber-100 bg-amber-50 px-2.5 py-1.5 text-xs leading-5 text-amber-800">
+                  관리 권한이 있는 역할입니다. 이 범위 안의 회원과 기록을 볼 수 있게
+                  됩니다.
+                </p>
+              ) : null}
+            </div>
+          ) : null}
+          <div className="flex flex-wrap justify-end gap-2">
+            <button className={SECONDARY_BUTTON_CLASS_NAME} onClick={onClose} type="button">
+              취소
+            </button>
+            <button
+              className={PRIMARY_BUTTON_CLASS_NAME}
+              disabled={isLoadingOptions || !selectedRole || !selectedScopeType}
+              type="submit"
+            >
+              역할 추가하기
+            </button>
+          </div>
+        </form>
+      )}
+    </div>
+  );
+}
+
+function RoleManagementSection({ user }: { user: AdminUserSummary }) {
+  const [isAddOpen, setIsAddOpen] = useState(false);
+  const representativeRole = getRepresentativeRole(user);
+  const hasProtectedRole = user.roles.some((roleItem) => roleItem.role === "super_admin");
+  const activeRoleCount = user.roles.filter(isActiveRole).length;
+
+  return (
+    <section className="mt-4 rounded-md border border-line-base p-4">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h3 className="text-base font-semibold">시스템 역할</h3>
+          <p className="mt-1 text-sm leading-6 text-ink-muted">
+            {user.roles.length === 0
+              ? "아직 지정된 역할이 없습니다."
+              : `역할 ${user.roles.length}개 (사용 중 ${activeRoleCount}개). 역할마다 적용 범위가 따로 정해집니다.`}
+          </p>
+        </div>
+        {!hasProtectedRole && !isAddOpen ? (
+          <button
+            className={PRIMARY_BUTTON_CLASS_NAME}
+            onClick={() => setIsAddOpen(true)}
+            type="button"
+          >
+            + 새 역할 추가
+          </button>
+        ) : null}
+      </div>
+      <div className="mt-4 grid gap-3">
+        {user.roles.length > 0 ? (
+          <ul className="grid gap-2">
+            {user.roles.map((roleItem) => (
+              <RoleCard
+                isEditLocked={hasProtectedRole}
+                isRepresentative={representativeRole?.id === roleItem.id}
+                key={roleItem.id}
+                roleItem={roleItem}
+                user={user}
+              />
+            ))}
+          </ul>
+        ) : (
+          <p className="rounded-md border border-dashed border-line-base bg-surface-app px-3 py-3 text-xs text-ink-muted">
+            [새 역할 추가]를 눌러 첫 역할을 지정하세요.
+          </p>
+        )}
+        {isAddOpen ? (
+          <RoleAddPanel onClose={() => setIsAddOpen(false)} user={user} />
+        ) : null}
+      </div>
+    </section>
   );
 }
 
@@ -1017,71 +1313,7 @@ function MemberDetailContent({
           <StatusChangeForm user={user} />
         </div>
       </section>
-      <section className="mt-4 rounded-md border border-line-base p-4">
-        <h3 className="text-base font-semibold">시스템 역할 관리</h3>
-        <p className="mt-2 text-sm leading-6 text-ink-muted">
-          이 영역은 회원의 시스템 접근 권한을 관리하는 관리자 전용 기능입니다.
-        </p>
-        <div className="mt-4 grid gap-4">
-          <dl className="grid gap-4 rounded-md border border-line-soft bg-surface-app p-3">
-            <DetailValue
-              label="대표 시스템 역할"
-              value={user.primary_role ? getRoleLabel(user.primary_role) : "미지정"}
-            />
-            <div>
-              <dt className="text-sm font-medium text-ink-faint">시스템 역할</dt>
-              <dd className="mt-2 flex flex-wrap gap-2">
-                {user.roles.length === 0 ? (
-                  <span className="inline-flex rounded-full border border-line-base bg-surface-sunken px-2.5 py-1 text-xs font-medium text-ink-muted">
-                    미지정
-                  </span>
-                ) : (
-                  user.roles.map((roleItem) => (
-                    <span
-                      className="inline-flex flex-col rounded-md border border-line-base bg-surface-card px-2.5 py-1 text-xs font-medium text-ink-base"
-                      key={roleItem.id}
-                    >
-                      <span>{getRoleLabel(roleItem.role)}</span>
-                      <span className="mt-0.5 text-[11px] font-normal text-ink-faint">
-                        역할 상태: {getRoleActiveLabel(roleItem)}
-                      </span>
-                    </span>
-                  ))
-                )}
-              </dd>
-            </div>
-            <DetailValue label="역할 권한 범위" value={formatScopeSummary(user.roles)} />
-          </dl>
-          <RoleChangeForm user={user} />
-          <div className="grid gap-2 rounded-md border border-dashed border-line-base bg-surface-card p-3">
-            <p className="text-xs font-semibold text-ink-base">시스템 역할 활성/비활성</p>
-            {user.roles.length === 0 ? (
-              <p className="text-xs text-ink-faint">미지정</p>
-            ) : (
-              <div className="grid gap-2">
-                {user.roles.map((roleItem) => (
-                  <div
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-line-soft bg-surface-app px-3 py-2"
-                    key={roleItem.id}
-                  >
-                    <div className="text-xs">
-                      <p className="font-semibold text-ink-base">
-                        {getRoleLabel(roleItem.role)}
-                      </p>
-                      <p className="mt-0.5 text-ink-faint">
-                        역할 상태: {getRoleActiveLabel(roleItem)}
-                      </p>
-                    </div>
-                    <RoleStatusToggleForm roleItem={roleItem} user={user} />
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-          <RoleScopeChangeForm user={user} />
-          <RoleAddForm user={user} />
-        </div>
-      </section>
+      <RoleManagementSection user={user} />
     </>
   );
 }
