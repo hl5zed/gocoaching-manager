@@ -246,6 +246,15 @@ export default async function MyCoachingGrowthPage() {
     );
   }
 
+  // 기간 성취표는 profileId만 있으면 되므로 목실기 조회와 동시에 시작해 순차 왕복을 줄인다.
+  // 계획이 없거나 다른 계획이면 아래 periodSummary 계산에서 기존처럼 무시된다.
+  const periodSummaryPromise = getMyMoksilgiPeriodSummary({ profileId }).catch(
+    (error: unknown) => {
+      console.error("[GROWTH_PAGE_PERIOD_SUMMARY_FAILED]", error);
+      return null;
+    },
+  );
+
   const moksilgi = await getMyMoksilgi(profileId);
 
   if (!moksilgi.ok) {
@@ -301,7 +310,7 @@ export default async function MyCoachingGrowthPage() {
           .is("deleted_at", null)
       : Promise.resolve({ data: [] as MonthlyRecordRateRow[], error: null }),
     // 기획안 기간이 있으면 4영역 달성률을 기간 기준으로 표시한다(없으면 기존 이번 달 기준 유지)
-    plan ? getMyMoksilgiPeriodSummary({ profileId }) : Promise.resolve(null),
+    plan ? periodSummaryPromise : Promise.resolve(null),
   ]);
 
   const periodSummary =
