@@ -2,6 +2,8 @@ import { redirect } from "next/navigation";
 import { requireAdminProfile } from "@/lib/auth/require-admin-profile";
 import { getAdminUserRoleSummary } from "@/lib/api/admin/users";
 import { getActiveAnnouncementsForCurrentUser } from "@/lib/api/admin/system-announcements";
+import { getAdminPendingTaskCounts } from "@/lib/api/admin/overview";
+import { AdminPendingTasks } from "./AdminPendingTasks";
 import { PageHeader } from "@/components/layout";
 import { Badge, ButtonLink, Card, CardContent } from "@/components/ui";
 
@@ -45,7 +47,10 @@ export default async function AdminPage() {
     redirect("/unauthorized");
   }
 
-  const { summary, error } = await getAdminUserRoleSummary();
+  const [{ summary, error }, pendingTaskCounts] = await Promise.all([
+    getAdminUserRoleSummary(),
+    getAdminPendingTaskCounts(admin),
+  ]);
   const roleStats = [
     { role: "coachee", count: summary.coacheeCount },
     { role: "coach", count: summary.coachCount },
@@ -103,6 +108,10 @@ export default async function AdminPage() {
           ))}
         </div>
       ) : null}
+
+      <div className="mb-6">
+        <AdminPendingTasks counts={pendingTaskCounts} />
+      </div>
 
       {error ? (
         <div className="rounded-control border border-red-200 bg-red-50 p-4 text-red-800">
