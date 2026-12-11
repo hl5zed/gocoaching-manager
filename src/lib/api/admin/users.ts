@@ -1037,10 +1037,13 @@ async function loadRoleScopeNames(
     [ScopeType, LookupNameTable]
   >;
 
-  const [countryLookups, ...tableNameMaps] = await Promise.all([
+  const [countryLookups, coachNames, tableNameMaps] = await Promise.all([
     loadCountryLookups(client, getRoleScopeIds(roleRows, "country")),
-    ...tableEntries.map(([scopeType, table]) =>
-      loadLookupNames(client, table, getRoleScopeIds(roleRows, scopeType)),
+    loadCoachScopeNames(client, getRoleScopeIds(roleRows, "coach")),
+    Promise.all(
+      tableEntries.map(([scopeType, table]) =>
+        loadLookupNames(client, table, getRoleScopeIds(roleRows, scopeType)),
+      ),
     ),
   ]);
 
@@ -1057,7 +1060,43 @@ async function loadRoleScopeNames(
     }
   });
 
+  for (const [id, name] of coachNames) {
+    scopeNames.set(`coach:${id}`, name);
+  }
+
   return scopeNames;
+}
+
+// coach 범위의 scope_id는 코치 본인의 profiles.id 이다.
+async function loadCoachScopeNames(client: AdminSupabaseClient, ids: string[]) {
+  const nameMap = new Map<string, string>();
+  const lookupIds = normalizeLookupIds(ids);
+
+  if (lookupIds.length === 0) {
+    return nameMap;
+  }
+
+  const { data, error } = await client
+    .from("profiles")
+    .select("id, full_name, display_name")
+    .in("id", lookupIds);
+
+  if (error) {
+    console.error("[ADMIN_USERS_COACH_SCOPE_LOOKUP] lookup failed");
+    return nameMap;
+  }
+
+  for (const row of (data ?? []) as Array<
+    Pick<ProfileRow, "id" | "full_name" | "display_name">
+  >) {
+    const name = row.full_name?.trim() || row.display_name?.trim();
+
+    if (name) {
+      nameMap.set(row.id, name);
+    }
+  }
+
+  return nameMap;
 }
 
 function getRoleScopeName(scopeNames: Map<string, string>, roleRow: RoleScopeRef) {
