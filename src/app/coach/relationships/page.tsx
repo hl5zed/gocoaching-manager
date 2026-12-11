@@ -14,6 +14,7 @@ import {
   getRelationshipTypeLabel,
   getStatusLabel,
 } from "@/lib/ui/labels";
+import { AutoSubmitSelect } from "./AutoSubmitSelect";
 
 
 const STATUS_OPTIONS: Array<{
@@ -189,6 +190,8 @@ export default async function CoachRelationshipsPage({
   }
 
   const { filters, pagination, profile, relationships } = result.data;
+  const hasActiveFilters =
+    filters.q.length > 0 || filters.status !== "all" || filters.type !== "all";
 
   return (
     <main className="min-h-screen bg-surface-app px-6 py-10 text-ink-strong">
@@ -222,7 +225,10 @@ export default async function CoachRelationshipsPage({
         ) : (
           <>
             <section className="mt-8 rounded-card border border-line-base bg-surface-card p-6">
-              <form className="grid gap-4 md:grid-cols-[minmax(0,1fr)_220px_260px]">
+              <form
+                className="grid gap-4 md:grid-cols-[minmax(0,1fr)_220px_260px]"
+                key={`${filters.q}|${filters.status}|${filters.type}`}
+              >
                 <div>
                   <label
                     className="block text-sm font-medium text-ink-base"
@@ -246,18 +252,13 @@ export default async function CoachRelationshipsPage({
                   >
                     상태
                   </label>
-                  <select
+                  <AutoSubmitSelect
                     className="mt-2 w-full rounded-md border border-line-base bg-surface-card px-3 py-2 text-sm text-ink-strong shadow-sm outline-none ring-0 focus:border-brand-600"
                     defaultValue={filters.status}
                     id="status"
                     name="status"
-                  >
-                    {STATUS_OPTIONS.map((option) => (
-                      <option key={option.value} value={option.value}>
-                        {option.label}
-                      </option>
-                    ))}
-                  </select>
+                    options={STATUS_OPTIONS}
+                  />
                 </div>
                 <div>
                   <label
@@ -266,33 +267,55 @@ export default async function CoachRelationshipsPage({
                   >
                     관계 유형
                   </label>
-                  <select
+                  <AutoSubmitSelect
                     className="mt-2 w-full rounded-md border border-line-base bg-surface-card px-3 py-2 text-sm text-ink-strong shadow-sm outline-none ring-0 focus:border-brand-600"
                     defaultValue={filters.type}
                     id="type"
                     name="type"
-                  >
-                    {TYPE_OPTIONS.map((option) => (
-                      <option key={option.value} value={option.value}>
-                        {option.label}
-                      </option>
-                    ))}
-                  </select>
+                    options={TYPE_OPTIONS}
+                  />
                 </div>
-                <div className="md:col-span-3">
+                <div className="flex flex-wrap items-center gap-3 md:col-span-3">
                   <button
                     className="inline-flex rounded-control bg-navy-900 px-4 py-2.5 text-sm font-medium text-white"
                     type="submit"
                   >
                     필터 적용
                   </button>
+                  {hasActiveFilters && (
+                    <Link
+                      aria-label="검색어와 필터 초기화"
+                      className="inline-flex rounded-control border border-line-base bg-surface-card px-4 py-2.5 text-sm font-medium text-ink-base hover:bg-surface-sunken"
+                      href="/coach/relationships"
+                    >
+                      초기화
+                    </Link>
+                  )}
                 </div>
               </form>
             </section>
 
             <section className="mt-6 rounded-card border border-line-base bg-surface-card p-6">
               {relationships.length === 0 ? (
-                <p className="text-ink-base">코칭 관계가 없습니다.</p>
+                hasActiveFilters ? (
+                  <div>
+                    <p className="text-ink-base">
+                      검색 조건에 맞는 코칭 관계가 없습니다.
+                    </p>
+                    <p className="mt-2 text-sm text-ink-muted">
+                      검색어나 필터를 바꾸거나{" "}
+                      <Link
+                        className="font-medium text-brand-600 underline"
+                        href="/coach/relationships"
+                      >
+                        전체 목록 보기
+                      </Link>
+                      를 눌러 주세요.
+                    </p>
+                  </div>
+                ) : (
+                  <p className="text-ink-base">코칭 관계가 없습니다.</p>
+                )
               ) : (
                 <div className="overflow-x-auto">
                   <table className="w-full min-w-[920px] border-collapse text-left text-sm">
