@@ -1,0 +1,117 @@
+name: Supabase Daily Backup
+
+# Supabase 무료 플랜은 자동 백업 다운로드/PITR이 없으므로 직접 매일 전체 덤프를 만든다.
+# 복구 절차: docs/backup-restore-runbook.md
+#
+# 일정: UTC 20:00 = 태국(UTC+7) 03:00 매일. 수동 실행(workflow_dispatch)도 가능.
+#
+# 필요한 Repository secrets:
+#   SUPABASE_DB_URL    - Session pooler 연결 문자열 (포트 5432)
+#                        Dashboard > Connect > Session pooler
+#                        예: postgresql://postgres.<ref>:<password>@aws-0-<region>.pooler.supabase.com:5432/postgres
+#                        (Direct connection은 IPv6 전용이라 GitHub runner에서 접속 불가)
+#   BACKUP_PASSPHRASE  - 백업 암호화 비밀번호. 분실하면 백업을 열 수 없으므로 별도 안전한 곳에 보관.
+#
+# 결과물: Actions 실행 화면의 Artifacts에 supabase-backup-<UTC시각> (암호화된 .tar.gz.gpg, 90일 보관)
+#   - roles.sql / schema.sql / data.sql (+ auth_data.sql: data.sql에 auth.users가 없을 때만)
+#   - manifest.txt (테이블별 행 수, 복원 후 대조용)
+
+on:
+  schedule:
+    - cron: "0 20 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: supabase-backup
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check secrets
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+          BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
+        run: |
+          if [ -z "$SUPABASE_DB_URL" ] || [ -z "$BACKUP_PASSPHRASE" ]; then
+            echo "::error::SUPABASE_DB_URL 또는 BACKUP_PASSPHRASE secret이 설정되어 있지 않습니다."
+            exit 1
+          fi
+
+      - uses: supabase/setup-cli@v1
+        with:
+          version: latest
+
+      - name: Dump database
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          set -euo pipefail
+          mkdir -p backup
+          cd backup
+          supabase db dump --db-url "$SUPABASE_DB_URL" -f roles.sql --role-only
+          supabase db dump --db-url "$SUPABASE_DB_URL" -f schema.sql
+          supabase db dump --db-url "$SUPABASE_DB_URL" -f data.sql --use-copy --data-only
+
+          # profiles가 auth.users를 참조하므로 auth.users 데이터가 반드시 있어야 복원된다.
+          if ! grep -qE '^COPY "?auth"?\."?users"? ' data.sql; then
+            echo "data.sql에 auth.users가 없어 auth 스키마 데이터를 따로 덤프합니다."
+            supabase db dump --db-url "$SUPABASE_DB_URL" -f auth_data.sql --use-copy --data-only --schema auth
+            if ! grep -qE '^COPY "?auth"?\."?users"? ' auth_data.sql; then
+              echo "::error::auth.users 데이터 덤프에 실패했습니다."
+              exit 1
+            fi
+          fi
+
+      - name: Build manifest
+        run: |
+          set -euo pipefail
+          cd backup
+          {
+            echo "backup_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "run_id=${GITHUB_RUN_ID}"
+            echo "# table rows"
+            # COPY 형식은 한 행이 한 줄 (줄바꿈은 \n 으로 이스케이프됨)
+            cat data.sql $( [ -f auth_data.sql ] && echo auth_data.sql ) | awk '
+              /^COPY / { t = $2; n = 0; inside = 1; next }
+              inside && /^\\\.$/ { print t, n; inside = 0; next }
+              inside { n++ }
+            '
+            echo "# files"
+            ls -l *.sql
+          } > manifest.txt
+          cat manifest.txt
+
+          # 빈 덤프 방지: public.profiles 행이 1개 이상이어야 정상
+          if ! grep -qE '^"?public"?\."?profiles"? [1-9]' manifest.txt; then
+            echo "::error::public.profiles 행이 없습니다. 덤프가 비정상입니다."
+            exit 1
+          fi
+
+      - name: Encrypt
+        id: encrypt
+        env:
+          BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          STAMP="$(date -u +%Y%m%d-%H%M)"
+          NAME="supabase-backup-${STAMP}"
+          tar -czf "${NAME}.tar.gz" -C backup .
+          gpg --batch --yes --pinentry-mode loopback --passphrase-fd 3 \
+            --symmetric --cipher-algo AES256 \
+            --output "${NAME}.tar.gz.gpg" "${NAME}.tar.gz" 3<<<"$BACKUP_PASSPHRASE"
+          rm -rf backup "${NAME}.tar.gz"
+          ls -l "${NAME}.tar.gz.gpg"
+          echo "name=${NAME}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.encrypt.outputs.name }}
+          path: ${{ steps.encrypt.outputs.name }}.tar.gz.gpg
+          retention-days: 90
+          if-no-files-found: error
+          compression-level: 0
