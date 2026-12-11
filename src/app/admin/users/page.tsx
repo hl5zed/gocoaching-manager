@@ -8,7 +8,12 @@ import {
   type AdminUserSummary,
 } from "@/lib/api/admin/users";
 import { PROFILE_STATUSES, USER_ROLES } from "@/types/database";
-import { formatScope, getRoleLabel, getStatusLabel } from "@/lib/ui/labels";
+import {
+  formatScope,
+  getRoleLabel,
+  getScopeTypeLabel,
+  getStatusLabel,
+} from "@/lib/ui/labels";
 import { PageHeader } from "@/components/layout";
 import { ConfirmSubmitButton } from "@/components/ConfirmSubmitButton";
 import { requireAdminProfile } from "@/lib/auth/require-admin-profile";
@@ -126,9 +131,13 @@ function formatScopeSummary(roles: AdminUserSummary["roles"]) {
     return "미등록";
   }
 
-  return roles
-    .map((role) => formatScope(role.scope_type, role.scope_id))
-    .join(", ");
+  return Array.from(new Set(roles.map(formatRoleScope))).join(", ");
+}
+
+function formatRoleScope(role: AdminUserSummary["roles"][number]) {
+  return role.scope_name
+    ? `${getScopeTypeLabel(role.scope_type)}: ${role.scope_name}`
+    : formatScope(role.scope_type, role.scope_id);
 }
 
 function getRepresentativeRole(user: AdminUserSummary) {

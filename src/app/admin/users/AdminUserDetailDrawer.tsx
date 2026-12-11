@@ -4,7 +4,12 @@ import { useState } from "react";
 import type { FormEvent, SyntheticEvent } from "react";
 import { ConfirmSubmitButton } from "@/components/ConfirmSubmitButton";
 import { I18nText } from "@/lib/i18n/I18nProvider";
-import { formatScope, getRoleLabel, getStatusLabel } from "@/lib/ui/labels";
+import {
+  formatScope,
+  getRoleLabel,
+  getScopeTypeLabel,
+  getStatusLabel,
+} from "@/lib/ui/labels";
 import type {
   AdminUserSummary,
 } from "@/lib/api/admin/users";
@@ -146,9 +151,13 @@ function formatScopeSummary(roles: AdminUserSummary["roles"]) {
     return "미등록";
   }
 
-  return roles
-    .map((roleItem) => formatScope(roleItem.scope_type, roleItem.scope_id))
-    .join(", ");
+  return Array.from(new Set(roles.map(formatRoleScope))).join(", ");
+}
+
+function formatRoleScope(roleItem: AdminUserSummary["roles"][number]) {
+  return roleItem.scope_name
+    ? `${getScopeTypeLabel(roleItem.scope_type)}: ${roleItem.scope_name}`
+    : formatScope(roleItem.scope_type, roleItem.scope_id);
 }
 
 function getMinistryPositionOptions(currentValue?: string | null) {
@@ -417,9 +426,8 @@ function RoleScopeChangeForm({ user }: { user: AdminUserSummary }) {
           <option value="">변경할 역할 선택</option>
           {editableRoles.map((roleItem) => (
             <option key={roleItem.id} value={roleItem.id}>
-              {`${getRoleLabel(roleItem.role)} · ${formatScope(
-                roleItem.scope_type,
-                roleItem.scope_id,
+              {`${getRoleLabel(roleItem.role)} · ${formatRoleScope(
+                roleItem,
               )} · ${getRoleActiveLabel(roleItem)}`}
             </option>
           ))}

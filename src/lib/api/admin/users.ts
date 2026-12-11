@@ -73,6 +73,8 @@ export type AdminUserRoleSummary = {
   role: UserRole;
   scope_type: ScopeType;
   scope_id: string | null;
+  /** 권한 범위 표시용 이름 (조회 실패 시 null, 화면에서 ID로 대체 표시). */
+  scope_name?: string | null;
   status: UserRoleStatus;
   is_active: boolean;
   assigned_at: string;
@@ -948,6 +950,9 @@ export async function getAdminUserDetail(
     };
   }
 
+  const roleRows = (roles ?? []) as AdminRoleRow[];
+  const roleScopeNames = await loadRoleScopeNames(client, roleRows);
+
   const user = {
     id: profileRow.id,
     auth_user_id: profileRow.auth_user_id,
@@ -984,11 +989,12 @@ export async function getAdminUserDetail(
     status: profileRow.status,
     created_at: profileRow.created_at,
     updated_at: profileRow.updated_at,
-    roles: ((roles ?? []) as AdminRoleRow[]).map((roleRow) => ({
+    roles: roleRows.map((roleRow) => ({
       id: roleRow.id,
       role: roleRow.role,
       scope_type: roleRow.scope_type,
       scope_id: roleRow.scope_id,
+      scope_name: getRoleScopeName(roleScopeNames, roleRow),
       status: roleRow.status,
       is_active: roleRow.is_active,
       assigned_at: roleRow.granted_at,
@@ -1002,6 +1008,62 @@ export async function getAdminUserDetail(
     user,
     error: null,
   };
+}
+
+type RoleScopeRef = Pick<AdminRoleRow, "scope_type" | "scope_id">;
+
+const SCOPE_NAME_TABLES: Partial<Record<ScopeType, LookupNameTable>> = {
+  region: "regions",
+  organization: "organizations",
+  church: "churches",
+  group: "groups",
+};
+
+function getRoleScopeIds(roleRows: RoleScopeRef[], scopeType: ScopeType) {
+  return uniqueStrings(
+    roleRows
+      .filter((roleRow) => roleRow.scope_type === scopeType)
+      .map((roleRow) => roleRow.scope_id),
+  );
+}
+
+// 역할 권한 범위 ID -> 표시 이름. 표시 전용이며 권한 판정에는 사용하지 않는다.
+async function loadRoleScopeNames(
+  client: AdminSupabaseClient,
+  roleRows: RoleScopeRef[],
+) {
+  const scopeNames = new Map<string, string>();
+  const tableEntries = Object.entries(SCOPE_NAME_TABLES) as Array<
+    [ScopeType, LookupNameTable]
+  >;
+
+  const [countryLookups, ...tableNameMaps] = await Promise.all([
+    loadCountryLookups(client, getRoleScopeIds(roleRows, "country")),
+    ...tableEntries.map(([scopeType, table]) =>
+      loadLookupNames(client, table, getRoleScopeIds(roleRows, scopeType)),
+    ),
+  ]);
+
+  for (const [id, country] of countryLookups) {
+    scopeNames.set(
+      `country:${id}`,
+      country.code ? `${country.name} (${country.code})` : country.name,
+    );
+  }
+
+  tableEntries.forEach(([scopeType], index) => {
+    for (const [id, name] of tableNameMaps[index] ?? new Map<string, string>()) {
+      scopeNames.set(`${scopeType}:${id}`, name);
+    }
+  });
+
+  return scopeNames;
+}
+
+function getRoleScopeName(scopeNames: Map<string, string>, roleRow: RoleScopeRef) {
+  return roleRow.scope_id
+    ? scopeNames.get(`${roleRow.scope_type}:${roleRow.scope_id}`) ?? null
+    : null;
 }
 
 export function normalizeAdminUserSearch(value: string | string[] | undefined) {
@@ -1224,15 +1286,18 @@ export async function getAdminUsers({
     };
   }
 
+  const roleRows = (roles ?? []) as AdminRoleRow[];
+  const roleScopeNames = await loadRoleScopeNames(client, roleRows);
   const rolesByProfileId = new Map<string, AdminUserRoleSummary[]>();
 
-  for (const roleRow of (roles ?? []) as AdminRoleRow[]) {
+  for (const roleRow of roleRows) {
     const current = rolesByProfileId.get(roleRow.profile_id) ?? [];
     current.push({
       id: roleRow.id,
       role: roleRow.role,
       scope_type: roleRow.scope_type,
       scope_id: roleRow.scope_id,
+      scope_name: getRoleScopeName(roleScopeNames, roleRow),
       status: roleRow.status,
       is_active: roleRow.is_active,
       assigned_at: roleRow.granted_at,
