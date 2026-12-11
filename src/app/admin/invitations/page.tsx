@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
+import { DeleteInvitationButton } from "@/components/admin/DeleteInvitationButton";
 import { ResendInvitationButton } from "@/components/admin/ResendInvitationButton";
 import { RevokeInvitationButton } from "@/components/admin/RevokeInvitationButton";
 import { PageHeader } from "@/components/layout";
@@ -123,6 +124,19 @@ function isRegeneratableInvitation(invitation: AdminInvitationSummary) {
   return (
     invitation.accepted_at === null &&
     (invitation.status === "pending" || invitation.status === "expired")
+  );
+}
+
+function isDeletableInvitation(invitation: AdminInvitationSummary) {
+  return invitation.accepted_at === null && invitation.status !== "accepted";
+}
+
+// DB 상태는 pending 이지만 만료일이 지난 초대 (화면 표시 전용)
+function isOverduePendingInvitation(invitation: AdminInvitationSummary) {
+  return (
+    invitation.status === "pending" &&
+    invitation.accepted_at === null &&
+    new Date(invitation.expires_at).getTime() <= Date.now()
   );
 }
 
@@ -322,13 +336,24 @@ export default async function AdminInvitationsPage({
                         {formatScope(invitation.scope_type, invitation.scope_id)}
                       </td>
                       <td className="px-4 py-3">
-                        <span
-                          className={`inline-flex rounded-full border px-2.5 py-1 text-xs font-medium ${invitationStatusBadgeClass(
-                            invitation.status,
-                          )}`}
-                        >
-                          {getStatusLabel(invitation.status)}
-                        </span>
+                        {isOverduePendingInvitation(invitation) ? (
+                          <span
+                            className={`inline-flex rounded-full border px-2.5 py-1 text-xs font-medium ${invitationStatusBadgeClass(
+                              "expired",
+                            )}`}
+                            title="상태는 대기 중이지만 만료일이 지났습니다."
+                          >
+                            {getStatusLabel(invitation.status)}(기한 지남)
+                          </span>
+                        ) : (
+                          <span
+                            className={`inline-flex rounded-full border px-2.5 py-1 text-xs font-medium ${invitationStatusBadgeClass(
+                              invitation.status,
+                            )}`}
+                          >
+                            {getStatusLabel(invitation.status)}
+                          </span>
+                        )}
                       </td>
                       <td className="px-4 py-3">
                         {formatDateTime(invitation.expires_at)}
@@ -343,12 +368,18 @@ export default async function AdminInvitationsPage({
                         {shortenUuid(invitation.invited_by)}
                       </td>
                       <td className="px-4 py-3">
-                        {isRegeneratableInvitation(invitation) ? (
+                        {isDeletableInvitation(invitation) ? (
                           <div className="flex flex-wrap gap-2">
-                            <ResendInvitationButton invitationId={invitation.id} />
+                            {isRegeneratableInvitation(invitation) && (
+                              <ResendInvitationButton invitationId={invitation.id} />
+                            )}
                             {isRevokableInvitation(invitation) && (
                               <RevokeInvitationButton invitationId={invitation.id} />
                             )}
+                            <DeleteInvitationButton
+                              email={invitation.email}
+                              invitationId={invitation.id}
+                            />
                           </div>
                         ) : (
                           <span className="text-ink-faint">—</span>
