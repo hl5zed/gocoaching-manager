@@ -1,7 +1,7 @@
 "use client";
 
-import { useState } from "react";
-import type { SyntheticEvent } from "react";
+import { useRef, useState } from "react";
+import type { FormEvent, SyntheticEvent } from "react";
 import { I18nText } from "@/lib/i18n/I18nProvider";
 import { formatScope, getRoleLabel } from "@/lib/ui/labels";
 import { USER_ROLES, type ScopeType, type UserRole } from "@/types/database";
@@ -14,6 +14,11 @@ import {
   type AdminUserGenerationOption,
   type AdminUsersOptionsPayload,
 } from "./AdminUsersOptionsCache";
+import {
+  DIRECT_CREATE_PENDING_KEY,
+  DirectCreateSuccessCard,
+  type DirectCreatePendingInfo,
+} from "./DirectCreateSuccessCard";
 
 const MANAGEABLE_USER_ROLES = USER_ROLES.filter(
   (userRole) => userRole !== "super_admin",
@@ -207,6 +212,119 @@ function ScopeIdField({
   );
 }
 
+
+const STEPS = [
+  { title: "기본 정보", question: "누구를 등록하나요?" },
+  { title: "소속", question: "어디 소속인가요?" },
+  { title: "역할", question: "어떤 역할을 맡나요?" },
+  { title: "확인", question: "이 내용으로 등록할까요?" },
+] as const;
+
+const LAST_INPUT_STEP = 2;
+const CONFIRM_STEP = 3;
+
+type FormControl = HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
+
+type SummaryRow = {
+  label: string;
+  value: string;
+};
+
+type SummaryGroup = {
+  step: number;
+  title: string;
+  rows: SummaryRow[];
+};
+
+function isFormControl(element: Element): element is FormControl {
+  return (
+    element instanceof HTMLInputElement ||
+    element instanceof HTMLSelectElement ||
+    element instanceof HTMLTextAreaElement
+  );
+}
+
+function getControls(container: HTMLElement | null): FormControl[] {
+  if (!container) {
+    return [];
+  }
+
+  return Array.from(container.querySelectorAll("input, select, textarea")).filter(
+    isFormControl,
+  );
+}
+
+function getControlLabel(control: FormControl) {
+  const explicitLabel = control.getAttribute("aria-label");
+
+  if (explicitLabel) {
+    return explicitLabel;
+  }
+
+  return (
+    control.closest("label")?.querySelector("span")?.textContent?.trim() ??
+    control.name
+  );
+}
+
+function getControlDisplayValue(control: FormControl) {
+  if (control instanceof HTMLSelectElement) {
+    return control.value ? control.selectedOptions[0]?.text.trim() ?? "" : "";
+  }
+
+  return control.value.trim();
+}
+
+// 단계 안에서 화면에 보이는 입력칸만 요약에 쓴다(hidden input 제외).
+function buildStepRows(container: HTMLElement | null): SummaryRow[] {
+  return getControls(container)
+    .filter(
+      (control) =>
+        control.name.length > 0 &&
+        !(control instanceof HTMLInputElement && control.type === "hidden") &&
+        !control.disabled,
+    )
+    .map((control) => ({
+      label: getControlLabel(control),
+      value: getControlDisplayValue(control),
+    }))
+    .filter((row) => row.value.length > 0);
+}
+
+function StepIndicator({ currentStep }: { currentStep: number }) {
+  return (
+    <ol aria-label="등록 단계" className="flex flex-wrap items-center gap-2 text-sm">
+      {STEPS.map((step, index) => {
+        const isCurrent = index === currentStep;
+        const isDone = index < currentStep;
+
+        return (
+          <li className="flex items-center gap-2" key={step.title}>
+            <span
+              aria-current={isCurrent ? "step" : undefined}
+              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 font-medium ${
+                isCurrent
+                  ? "border-navy-900 bg-navy-900 text-white"
+                  : isDone
+                    ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                    : "border-line-base bg-surface-card text-ink-faint"
+              }`}
+            >
+              <span aria-hidden="true">{isDone ? "✓" : index + 1}</span>
+              {step.title}
+            </span>
+            {index < STEPS.length - 1 ? (
+              <span aria-hidden="true" className="text-ink-faint">
+                ›
+              </span>
+            ) : null}
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
 export function AdminUserDirectCreatePanel({
   canQuickCreateAffiliations = false,
   coachOptions = [],
@@ -221,6 +339,11 @@ export function AdminUserDirectCreatePanel({
   const [error, setError] = useState<string | null>(null);
   const [selectedRole, setSelectedRole] = useState<UserRole | "">("");
   const [selectedScopeType, setSelectedScopeType] = useState<ScopeType | "">("");
+  const [currentStep, setCurrentStep] = useState(0);
+  const [summary, setSummary] = useState<SummaryGroup[]>([]);
+  const [formKey, setFormKey] = useState(0);
+  const detailsRef = useRef<HTMLDetailsElement>(null);
+  const stepRefs = useRef<Array<HTMLDivElement | null>>([]);
   const allowedScopeTypes = selectedRole
     ? ROLE_SCOPE_RULES[selectedRole] ?? []
     : [];
@@ -274,10 +397,106 @@ export function AdminUserDirectCreatePanel({
       });
   }
 
+  // 해당 단계의 필수 입력을 확인한다. reportValidity 는 보이는 칸에서만
+  // 말풍선을 띄우므로, 현재 화면에 있는 단계에서만 호출한다.
+  function findFirstInvalidControl(step: number) {
+    return getControls(stepRefs.current[step] ?? null).find(
+      (control) => !control.disabled && !control.checkValidity(),
+    );
+  }
+
+  function buildSummary(): SummaryGroup[] {
+    return STEPS.slice(0, LAST_INPUT_STEP + 1).map((step, index) => ({
+      step: index,
+      title: step.title,
+      rows: buildStepRows(stepRefs.current[index] ?? null),
+    }));
+  }
+
+  function goToStep(step: number) {
+    setCurrentStep(step);
+    window.requestAnimationFrame(() => {
+      detailsRef.current?.scrollIntoView({ block: "start", behavior: "smooth" });
+    });
+  }
+
+  function handleNext() {
+    const invalidControl = findFirstInvalidControl(currentStep);
+
+    if (invalidControl) {
+      invalidControl.reportValidity();
+      return;
+    }
+
+    if (currentStep === LAST_INPUT_STEP) {
+      setSummary(buildSummary());
+    }
+
+    goToStep(Math.min(currentStep + 1, CONFIRM_STEP));
+  }
+
+  function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    // 확인 단계가 아니면 Enter 로 제출되지 않고 다음 단계로 넘어간다.
+    if (currentStep !== CONFIRM_STEP) {
+      event.preventDefault();
+      handleNext();
+      return;
+    }
+
+    for (let step = 0; step <= LAST_INPUT_STEP; step += 1) {
+      const invalidControl = findFirstInvalidControl(step);
+
+      if (invalidControl) {
+        event.preventDefault();
+        setCurrentStep(step);
+        window.requestAnimationFrame(() => invalidControl.reportValidity());
+        return;
+      }
+    }
+
+    const formData = new FormData(event.currentTarget);
+    const pending: DirectCreatePendingInfo = {
+      full_name: String(formData.get("full_name") ?? "").trim(),
+      email: String(formData.get("email") ?? "").trim(),
+      temporary_password: String(formData.get("temporary_password") ?? ""),
+    };
+
+    try {
+      window.sessionStorage.setItem(
+        DIRECT_CREATE_PENDING_KEY,
+        JSON.stringify(pending),
+      );
+    } catch {
+      // 저장소를 쓸 수 없어도 등록은 그대로 진행한다(완료 카드에 비밀번호만 빠진다).
+    }
+  }
+
+  function handleCreateAnother() {
+    setFormKey((current) => current + 1);
+    setSelectedRole("");
+    setSelectedScopeType("");
+    setSummary([]);
+    setCurrentStep(0);
+
+    const details = detailsRef.current;
+
+    if (details) {
+      details.open = true;
+      window.requestAnimationFrame(() => {
+        details.scrollIntoView({ block: "start", behavior: "smooth" });
+      });
+    }
+  }
+
+  const currentStepInfo = STEPS[currentStep];
+
   return (
+    <>
+    <DirectCreateSuccessCard onCreateAnother={handleCreateAnother} />
     <details
       className="group mt-6 rounded-md border border-line-base bg-surface-card"
       onToggle={handleToggle}
+      ref={detailsRef}
     >
       <summary className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-3 px-5 py-4">
         <div>
@@ -315,227 +534,309 @@ export function AdminUserDirectCreatePanel({
         ) : null}
 
         {payload ? (
-          <>
-            <p className="text-sm text-ink-muted">
-              <I18nText
-                k="members.directCreateHelp"
-                fallback="이메일 발송 없이 Supabase Auth 계정을 만들고 기존 프로필/역할 구조에 연결합니다."
-              />
-            </p>
-            <form
-              action="/api/admin/users"
-              className="mt-4 grid gap-5"
-              method="post"
+          <form
+            action="/api/admin/users"
+            className="grid gap-5"
+            key={formKey}
+            method="post"
+            noValidate
+            onSubmit={handleSubmit}
+          >
+            <input name="intent" type="hidden" value="create_profile" />
+
+            <div className="grid gap-3">
+              <StepIndicator currentStep={currentStep} />
+              <h3 className="text-base font-semibold text-ink-strong">
+                {currentStep + 1}. {currentStepInfo.question}
+              </h3>
+            </div>
+
+            {/* 1단계: 기본 정보 */}
+            <div
+              className={`${currentStep === 0 ? "grid" : "hidden"} gap-4 md:grid-cols-2`}
+              ref={(element) => {
+                stepRefs.current[0] = element;
+              }}
             >
-              <input name="intent" type="hidden" value="create_profile" />
-              <fieldset className="grid gap-4 rounded-md border border-line-base p-4">
-                <legend className="px-1 text-sm font-semibold text-ink-base">
-                  기본 정보
-                </legend>
-                <div className="grid gap-4 md:grid-cols-2">
-                  <label className="grid gap-2">
-                    <span className="text-sm font-medium text-ink-base">이름</span>
-                    <input
-                      className="rounded-control border border-line-base px-3 py-2 font-sans tracking-normal"
-                      maxLength={120}
-                      name="full_name"
-                      required
-                      type="text"
-                    />
-                  </label>
-                  <label className="grid gap-2">
-                    <span className="text-sm font-medium text-ink-base">이메일</span>
-                    <input
-                      className="rounded-control border border-line-base px-3 py-2 font-sans tracking-normal"
-                      name="email"
-                      required
-                      type="email"
-                    />
-                  </label>
-                  <label className="grid gap-2 md:col-span-2">
-                    <span className="text-sm font-medium text-ink-base">
-                      임시 비밀번호
-                    </span>
-                    <input
-                      className="rounded-control border border-line-base px-3 py-2 font-sans tracking-normal"
-                      maxLength={72}
-                      minLength={8}
-                      name="temporary_password"
-                      required
-                      type="text"
-                    />
-                  </label>
-                </div>
-              </fieldset>
+              <label className="grid gap-2">
+                <span className="text-sm font-medium text-ink-base">이름</span>
+                <input
+                  className="rounded-control border border-line-base px-3 py-2 font-sans tracking-normal"
+                  maxLength={120}
+                  name="full_name"
+                  placeholder="홍길동"
+                  required
+                  type="text"
+                />
+              </label>
+              <label className="grid gap-2">
+                <span className="text-sm font-medium text-ink-base">
+                  이메일 (로그인 아이디)
+                </span>
+                <input
+                  className="rounded-control border border-line-base px-3 py-2 font-sans tracking-normal"
+                  name="email"
+                  placeholder="name@example.com"
+                  required
+                  type="email"
+                />
+              </label>
+              <label className="grid gap-2 md:col-span-2">
+                <span className="text-sm font-medium text-ink-base">
+                  임시 비밀번호
+                </span>
+                <input
+                  className="rounded-control border border-line-base px-3 py-2 font-sans tracking-normal"
+                  maxLength={72}
+                  minLength={8}
+                  name="temporary_password"
+                  required
+                  type="text"
+                />
+                <span className="text-xs leading-5 text-ink-faint">
+                  8자 이상. 등록이 끝나면 회원에게 보낼 안내문에 함께 담깁니다.
+                </span>
+              </label>
+            </div>
 
-              <fieldset className="grid gap-4 rounded-md border border-line-base p-4">
-                <legend className="px-1 text-sm font-semibold text-ink-base">
-                  소속 정보
-                </legend>
-                <div className="grid gap-4 md:grid-cols-2">
-                  <AdminUserAffiliationFields
-                    allowQuickCreate={canQuickCreateAffiliations}
-                    churchOptions={payload.options.churches}
-                    countryOptions={payload.options.countries}
-                    errors={{
-                      churches: payload.optionErrors?.churches,
-                      countries: payload.optionErrors?.countries,
-                      groups: payload.optionErrors?.groups,
-                      organizations: payload.optionErrors?.organizations,
-                      regions: payload.optionErrors?.regions,
-                    }}
-                    groupOptions={payload.options.groups}
-                    onQuickCreated={handleAffiliationQuickCreated}
-                    organizationOptions={payload.options.organizations}
-                    regionOptions={payload.options.regions}
-                  />
-                  <label className="grid gap-2">
-                    <span className="text-sm font-medium text-ink-base">
-                      소속 직분
-                    </span>
-                    <select
-                      className="rounded-control border border-line-base px-3 py-2 font-sans tracking-normal"
-                      defaultValue=""
-                      name="ministry_position"
-                    >
-                      <option value="">미지정</option>
-                      {MINISTRY_POSITION_OPTIONS.map((position) => (
-                        <option key={position} value={position}>
-                          {position}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                </div>
-              </fieldset>
-
-              <fieldset className="grid gap-4 rounded-md border border-line-base p-4">
-                <legend className="px-1 text-sm font-semibold text-ink-base">
-                  역할 및 세대
-                </legend>
-                <div className="rounded-md border border-amber-100 bg-amber-50 px-3 py-2 text-sm leading-6 text-amber-900">
-                  <p>
-                    권한 범위는 회원 소속 정보와 다를 수 있습니다. 관리자 권한은
-                    해당 범위의 사용자와 기록에 접근할 수 있으므로 신중히
-                    선택하세요.
-                  </p>
-                  <p className="mt-1 text-xs">
-                    최고관리자 권한은 이 화면에서 새로 추가할 수 없습니다.
-                  </p>
-                </div>
-                <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-                  <label className="grid gap-2">
-                    <span className="text-sm font-medium text-ink-base">
-                      시스템 역할
-                    </span>
-                    <select
-                      className="rounded-control border border-line-base px-3 py-2 font-sans tracking-normal"
-                      name="role"
-                      onChange={(event) => {
-                        setSelectedRole(event.currentTarget.value as UserRole | "");
-                        setSelectedScopeType("");
-                      }}
-                      required
-                      value={selectedRole}
-                    >
-                      <option value="">역할 선택</option>
-                      {MANAGEABLE_USER_ROLES.map((userRole) => (
-                        <option key={userRole} value={userRole}>
-                          {getRoleLabel(userRole)}
-                        </option>
-                      ))}
-                    </select>
-                    {selectedRole && ADMIN_LEVEL_ROLES.has(selectedRole) ? (
-                      <span className="text-xs leading-5 text-amber-700">
-                        관리자 권한은 선택한 범위 안의 관리 기능에 접근할 수
-                        있습니다.
-                      </span>
-                    ) : null}
-                  </label>
-                  <label className="grid gap-2">
-                    <span className="text-sm font-medium text-ink-base">세대</span>
-                    <select
-                      className="rounded-control border border-line-base px-3 py-2 font-sans tracking-normal"
-                      defaultValue=""
-                      name="generation_number"
-                    >
-                      <option value="">미지정</option>
-                      {getGenerationOptions(payload.options.generations).map(
-                        (generation) => (
-                          <option
-                            key={generation.generation_number}
-                            value={generation.generation_number}
-                          >
-                            {generation.label}
-                          </option>
-                        ),
-                      )}
-                    </select>
-                  </label>
-                  <label className="grid gap-2">
-                    <span className="text-sm font-medium text-ink-base">
-                      권한 범위 유형
-                    </span>
-                    <select
-                      className="rounded-control border border-line-base px-3 py-2 font-sans tracking-normal disabled:bg-surface-sunken disabled:text-ink-faint"
-                      disabled={!selectedRole}
-                      name="scope_type"
-                      onChange={(event) =>
-                        setSelectedScopeType(event.currentTarget.value as ScopeType | "")
-                      }
-                      required
-                      value={selectedScopeType}
-                    >
-                      <option value="">
-                        {selectedRole ? "권한 범위 선택" : "역할을 먼저 선택하세요"}
+            {/* 2단계: 소속 */}
+            <div
+              className={`${currentStep === 1 ? "grid" : "hidden"} gap-4`}
+              ref={(element) => {
+                stepRefs.current[1] = element;
+              }}
+            >
+              <p className="rounded-md border border-line-base bg-surface-app px-3 py-2 text-sm text-ink-muted">
+                모르는 칸은 비워 두고 다음으로 넘어가도 됩니다. 나중에 회원
+                상세에서 고칠 수 있습니다.
+              </p>
+              <div className="grid gap-4 md:grid-cols-2">
+                <AdminUserAffiliationFields
+                  allowQuickCreate={canQuickCreateAffiliations}
+                  churchOptions={payload.options.churches}
+                  countryOptions={payload.options.countries}
+                  errors={{
+                    churches: payload.optionErrors?.churches,
+                    countries: payload.optionErrors?.countries,
+                    groups: payload.optionErrors?.groups,
+                    organizations: payload.optionErrors?.organizations,
+                    regions: payload.optionErrors?.regions,
+                  }}
+                  groupOptions={payload.options.groups}
+                  onQuickCreated={handleAffiliationQuickCreated}
+                  organizationOptions={payload.options.organizations}
+                  regionOptions={payload.options.regions}
+                />
+                <label className="grid gap-2">
+                  <span className="text-sm font-medium text-ink-base">
+                    소속 직분
+                  </span>
+                  <select
+                    className="rounded-control border border-line-base px-3 py-2 font-sans tracking-normal"
+                    defaultValue=""
+                    name="ministry_position"
+                  >
+                    <option value="">미지정</option>
+                    {MINISTRY_POSITION_OPTIONS.map((position) => (
+                      <option key={position} value={position}>
+                        {position}
                       </option>
-                      {allowedScopeTypes.map((scopeType) => (
-                        <option key={scopeType} value={scopeType}>
-                          {formatScope(scopeType, null)}
-                        </option>
-                      ))}
-                    </select>
-                    <span className="text-xs leading-5 text-ink-faint">
-                      권한이 미치는 단위(국가·기관·교회·그룹 등)를 고릅니다.
-                      관리자 역할은 선택한 범위 안의 회원만 볼 수 있습니다.
-                    </span>
-                    {selectedRole === "coachee" ? (
-                      <span className="text-xs leading-5 text-ink-faint">
-                        코칭 대상자는 보통 본인이 속한 교회 또는 그룹을 고릅니다.
-                      </span>
-                    ) : null}
-                    {selectedRole === "coach" ? (
-                      <span className="text-xs leading-5 text-ink-faint">
-                        코치가 어떤 코치이를 볼 수 있는지는 코칭 관계로 정해집니다.
-                        권한 범위는 참고용 소속 범위이며, 등록 후 코칭 관계를
-                        연결하세요.
-                      </span>
-                    ) : null}
-                  </label>
-                  <ScopeIdField
-                    coachOptions={coachOptions}
-                    key={selectedScopeType}
-                    optionsPayload={scopeOptionsPayload ?? payload}
-                    scopeType={selectedScopeType}
-                  />
-                </div>
-              </fieldset>
+                    ))}
+                  </select>
+                </label>
+              </div>
+            </div>
 
-              <div>
-                <button
-                  className="rounded-control bg-navy-900 px-4 py-2.5 text-sm font-medium text-white"
-                  type="submit"
-                >
-                  직접 회원 등록
-                </button>
-                <p className="mt-2 text-sm text-ink-faint">
-                  생성 성공 후 임시 비밀번호를 사용자에게 직접 전달하세요.
+            {/* 3단계: 역할 */}
+            <div
+              className={`${currentStep === 2 ? "grid" : "hidden"} gap-4`}
+              ref={(element) => {
+                stepRefs.current[2] = element;
+              }}
+            >
+              <div className="rounded-md border border-amber-100 bg-amber-50 px-3 py-2 text-sm leading-6 text-amber-900">
+                <p>
+                  권한 범위는 회원 소속 정보와 다를 수 있습니다. 관리자 권한은
+                  해당 범위의 사용자와 기록에 접근할 수 있으므로 신중히
+                  선택하세요.
+                </p>
+                <p className="mt-1 text-xs">
+                  최고관리자 권한은 이 화면에서 새로 추가할 수 없습니다.
                 </p>
               </div>
-            </form>
-          </>
+              <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
+                <label className="grid gap-2">
+                  <span className="text-sm font-medium text-ink-base">
+                    시스템 역할
+                  </span>
+                  <select
+                    className="rounded-control border border-line-base px-3 py-2 font-sans tracking-normal"
+                    name="role"
+                    onChange={(event) => {
+                      setSelectedRole(event.currentTarget.value as UserRole | "");
+                      setSelectedScopeType("");
+                    }}
+                    required
+                    value={selectedRole}
+                  >
+                    <option value="">역할 선택</option>
+                    {MANAGEABLE_USER_ROLES.map((userRole) => (
+                      <option key={userRole} value={userRole}>
+                        {getRoleLabel(userRole)}
+                      </option>
+                    ))}
+                  </select>
+                  {selectedRole && ADMIN_LEVEL_ROLES.has(selectedRole) ? (
+                    <span className="text-xs leading-5 text-amber-700">
+                      관리자 권한은 선택한 범위 안의 관리 기능에 접근할 수
+                      있습니다.
+                    </span>
+                  ) : null}
+                </label>
+                <label className="grid gap-2">
+                  <span className="text-sm font-medium text-ink-base">세대</span>
+                  <select
+                    className="rounded-control border border-line-base px-3 py-2 font-sans tracking-normal"
+                    defaultValue=""
+                    name="generation_number"
+                  >
+                    <option value="">미지정</option>
+                    {getGenerationOptions(payload.options.generations).map(
+                      (generation) => (
+                        <option
+                          key={generation.generation_number}
+                          value={generation.generation_number}
+                        >
+                          {generation.label}
+                        </option>
+                      ),
+                    )}
+                  </select>
+                </label>
+                <label className="grid gap-2">
+                  <span className="text-sm font-medium text-ink-base">
+                    권한 범위 유형
+                  </span>
+                  <select
+                    className="rounded-control border border-line-base px-3 py-2 font-sans tracking-normal disabled:bg-surface-sunken disabled:text-ink-faint"
+                    disabled={!selectedRole}
+                    name="scope_type"
+                    onChange={(event) =>
+                      setSelectedScopeType(event.currentTarget.value as ScopeType | "")
+                    }
+                    required
+                    value={selectedScopeType}
+                  >
+                    <option value="">
+                      {selectedRole ? "권한 범위 선택" : "역할을 먼저 선택하세요"}
+                    </option>
+                    {allowedScopeTypes.map((scopeType) => (
+                      <option key={scopeType} value={scopeType}>
+                        {formatScope(scopeType, null)}
+                      </option>
+                    ))}
+                  </select>
+                  <span className="text-xs leading-5 text-ink-faint">
+                    권한이 미치는 단위(국가·기관·교회·그룹 등)를 고릅니다.
+                    관리자 역할은 선택한 범위 안의 회원만 볼 수 있습니다.
+                  </span>
+                  {selectedRole === "coachee" ? (
+                    <span className="text-xs leading-5 text-ink-faint">
+                      코칭 대상자는 보통 본인이 속한 교회 또는 그룹을 고릅니다.
+                    </span>
+                  ) : null}
+                  {selectedRole === "coach" ? (
+                    <span className="text-xs leading-5 text-ink-faint">
+                      코치가 어떤 코치이를 볼 수 있는지는 코칭 관계로 정해집니다.
+                      권한 범위는 참고용 소속 범위이며, 등록 후 코칭 관계를
+                      연결하세요.
+                    </span>
+                  ) : null}
+                </label>
+                <ScopeIdField
+                  coachOptions={coachOptions}
+                  key={selectedScopeType}
+                  optionsPayload={scopeOptionsPayload ?? payload}
+                  scopeType={selectedScopeType}
+                />
+              </div>
+            </div>
+
+            {/* 4단계: 확인 */}
+            {currentStep === CONFIRM_STEP ? (
+              <div className="grid gap-3">
+                {summary.map((group) => (
+                  <div
+                    className="rounded-md border border-line-base p-4"
+                    key={group.title}
+                  >
+                    <div className="flex items-center justify-between gap-3">
+                      <p className="text-sm font-semibold text-ink-strong">
+                        {group.title}
+                      </p>
+                      <button
+                        className="text-sm font-medium text-navy-900 underline-offset-2 hover:underline"
+                        onClick={() => goToStep(group.step)}
+                        type="button"
+                      >
+                        고치기
+                      </button>
+                    </div>
+                    {group.rows.length > 0 ? (
+                      <dl className="mt-2 grid gap-1 text-sm sm:grid-cols-[10rem_minmax(0,1fr)]">
+                        {group.rows.map((row) => (
+                          <div className="contents" key={`${row.label}-${row.value}`}>
+                            <dt className="text-ink-muted">{row.label}</dt>
+                            <dd className="break-all text-ink-base">{row.value}</dd>
+                          </div>
+                        ))}
+                      </dl>
+                    ) : (
+                      <p className="mt-2 text-sm text-ink-faint">입력 안 함</p>
+                    )}
+                  </div>
+                ))}
+              </div>
+            ) : null}
+
+            <div className="flex flex-wrap items-center gap-2 border-t border-line-base pt-4">
+              {currentStep > 0 ? (
+                <button
+                  className="rounded-control border border-line-base px-4 py-2.5 text-sm font-medium text-ink-base hover:bg-surface-sunken"
+                  onClick={() => goToStep(currentStep - 1)}
+                  type="button"
+                >
+                  이전
+                </button>
+              ) : null}
+              {/* key 를 달리해 "다음" 버튼이 클릭 처리 중 전송 버튼으로 재사용되지 않게 한다.
+                  같은 DOM 버튼이 type="submit" 으로 바뀌면 그 클릭으로 폼이 바로 전송된다. */}
+              {currentStep < CONFIRM_STEP ? (
+                <button
+                  className="rounded-control bg-navy-900 px-4 py-2.5 text-sm font-medium text-white"
+                  key="next"
+                  onClick={handleNext}
+                  type="button"
+                >
+                  {currentStep === LAST_INPUT_STEP ? "입력 내용 확인" : "다음"}
+                </button>
+              ) : (
+                <button
+                  className="rounded-control bg-navy-900 px-4 py-2.5 text-sm font-medium text-white"
+                  key="submit"
+                  type="submit"
+                >
+                  이 내용으로 회원 등록
+                </button>
+              )}
+              <span className="text-xs text-ink-faint">
+                {currentStep + 1} / {STEPS.length} 단계
+              </span>
+            </div>
+          </form>
         ) : null}
       </div>
     </details>
+    </>
   );
 }
