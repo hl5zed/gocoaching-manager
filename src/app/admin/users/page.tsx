@@ -455,6 +455,12 @@ function getCreateUserMessage({
   errorStage: string;
 }) {
   if (created === "1") {
+    // 이메일이 함께 오면 직접 회원 등록 패널의 완료 카드(DirectCreateSuccessCard)가
+    // 안내문과 함께 성공을 보여 주므로, 같은 내용을 두 번 띄우지 않는다.
+    if (createdEmail) {
+      return null;
+    }
+
     return {
       tone: "success" as const,
       message: `${createdEmail || "사용자"} 계정이 생성되었습니다. 임시 비밀번호를 사용자에게 직접 전달하세요. 사용자에게 첫 로그인 후 비밀번호 변경을 안내하세요.`,
