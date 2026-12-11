@@ -10,6 +10,7 @@ type RoleSummary = {
   coachMakerCount: number;
   churchAdminCount: number;
   organizationAdminCount: number;
+  countryAdminCount: number;
   superAdminCount: number;
 };
 
@@ -20,6 +21,7 @@ const EMPTY_SUMMARY: RoleSummary = {
   coachMakerCount: 0,
   churchAdminCount: 0,
   organizationAdminCount: 0,
+  countryAdminCount: 0,
   superAdminCount: 0,
 };
 
@@ -38,6 +40,7 @@ function normalizeSummary(value: unknown): RoleSummary {
     coachMakerCount: asNumber(record.coachMakerCount),
     churchAdminCount: asNumber(record.churchAdminCount),
     organizationAdminCount: asNumber(record.organizationAdminCount),
+    countryAdminCount: asNumber(record.countryAdminCount),
     superAdminCount: asNumber(record.superAdminCount),
   };
 }
@@ -122,6 +125,11 @@ export function AdminUserRoleSummaryCards() {
       description: "활성 역할 기준",
     },
     {
+      label: "국가 관리자 수",
+      value: summary.countryAdminCount,
+      description: "활성 역할 기준",
+    },
+    {
       label: "최고 관리자 수",
       value: summary.superAdminCount,
       description: "활성 역할 기준",
@@ -137,7 +145,7 @@ export function AdminUserRoleSummaryCards() {
   }
 
   return (
-    <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7">
+    <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
       {cards.map((card) => (
         <Card key={card.label}>
           <CardContent>
