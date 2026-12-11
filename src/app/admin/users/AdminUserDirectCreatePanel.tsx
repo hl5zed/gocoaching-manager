@@ -82,10 +82,13 @@ const MANUAL_SCOPE_ID_VALUE = "__manual__";
 
 function ScopeIdField({
   coachOptions,
+  defaultScopeId = "",
   optionsPayload,
   scopeType,
 }: {
   coachOptions: AdminUserCoachOption[];
+  // 소속에서 미리 고른 범위 값(목록 선택형 범위에서만 사용). 마운트 시 한 번 적용된다.
+  defaultScopeId?: string;
   optionsPayload: AdminUsersOptionsPayload;
   scopeType: ScopeType | "";
 }) {
@@ -137,7 +140,16 @@ function ScopeIdField({
     return (
       <label className="grid gap-2 lg:col-span-3">
         <span className="text-sm font-medium text-ink-base">권한 범위</span>
-        <select className={sharedClassName} name="scope_id" required>
+        <select
+          className={sharedClassName}
+          defaultValue={
+            lookupOptions.some((option) => option.id === defaultScopeId)
+              ? defaultScopeId
+              : ""
+          }
+          name="scope_id"
+          required
+        >
           <option value="">권한을 적용할 범위를 선택하세요</option>
           {lookupOptions.map((option) => (
             <option key={option.id} value={option.id}>
@@ -222,6 +234,71 @@ const STEPS = [
 
 const LAST_INPUT_STEP = 2;
 const CONFIRM_STEP = 3;
+const AFFILIATION_STEP = 1;
+
+// 역할 카드에 보여 줄 한 줄 설명 (화면 표시 전용, 저장 값은 역할 enum 그대로)
+const ROLE_DESCRIPTIONS: Partial<Record<UserRole, string>> = {
+  coachee: "코칭을 받는 회원",
+  coach: "코치이를 맡아 코칭하는 회원",
+  coach_maker: "코치를 세우고 돌보는 회원",
+  group_leader: "그룹/목장을 이끄는 리더",
+  church_admin: "교회 안의 회원과 기록을 관리",
+  organization_admin: "기관 안의 회원과 기록을 관리",
+  country_admin: "국가 안의 회원과 기록을 관리",
+};
+// 카드 순서: 자주 쓰는 역할부터. 목록에 없는 새 역할이 생기면 일반 역할 끝에 붙는다.
+const BASIC_CARD_ORDER: UserRole[] = ["coachee", "coach", "coach_maker", "group_leader"];
+const ADMIN_CARD_ORDER: UserRole[] = ["church_admin", "organization_admin", "country_admin"];
+const MANAGEABLE_ROLE_SET = new Set<UserRole>(MANAGEABLE_USER_ROLES);
+const ADMIN_ROLE_CARDS = ADMIN_CARD_ORDER.filter((userRole) =>
+  MANAGEABLE_ROLE_SET.has(userRole),
+);
+const BASIC_CARD_ROLES: UserRole[] = [
+  ...BASIC_CARD_ORDER.filter((userRole) => MANAGEABLE_ROLE_SET.has(userRole)),
+  ...MANAGEABLE_USER_ROLES.filter(
+    (userRole) =>
+      !BASIC_CARD_ORDER.includes(userRole) && !ADMIN_CARD_ORDER.includes(userRole),
+  ),
+];
+
+// 소속에서 권한 범위를 미리 고를 때의 우선순위: 가장 작은 단위부터.
+type AffiliationScopeType = "group" | "church" | "organization" | "country";
+const AFFILIATION_SCOPE_PRIORITY: AffiliationScopeType[] = [
+  "group",
+  "church",
+  "organization",
+  "country",
+];
+const AFFILIATION_FIELD_BY_SCOPE: Record<AffiliationScopeType, string> = {
+  group: "group_id",
+  church: "church_id",
+  organization: "organization_id",
+  country: "country_id",
+};
+
+type AffiliationValues = Record<AffiliationScopeType, string>;
+
+const EMPTY_AFFILIATION_VALUES: AffiliationValues = {
+  group: "",
+  church: "",
+  organization: "",
+  country: "",
+};
+
+// 헷갈리기 쉬운 글자(0/O, 1/l/I)를 뺀 임시 비밀번호. 예: Gc-7kq4-Xm2p
+const PASSWORD_CHARACTERS =
+  "abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+function generateTemporaryPassword() {
+  const values = new Uint32Array(8);
+  window.crypto.getRandomValues(values);
+  const characters = Array.from(
+    values,
+    (value) => PASSWORD_CHARACTERS[value % PASSWORD_CHARACTERS.length],
+  ).join("");
+
+  return `Gc-${characters.slice(0, 4)}-${characters.slice(4)}`;
+}
 
 type FormControl = HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
 
@@ -255,7 +332,8 @@ function getControls(container: HTMLElement | null): FormControl[] {
 }
 
 function getControlLabel(control: FormControl) {
-  const explicitLabel = control.getAttribute("aria-label");
+  const explicitLabel =
+    control.dataset.summaryLabel ?? control.getAttribute("aria-label");
 
   if (explicitLabel) {
     return explicitLabel;
@@ -268,6 +346,10 @@ function getControlLabel(control: FormControl) {
 }
 
 function getControlDisplayValue(control: FormControl) {
+  if (control.dataset.summaryValue) {
+    return control.dataset.summaryValue;
+  }
+
   if (control instanceof HTMLSelectElement) {
     return control.value ? control.selectedOptions[0]?.text.trim() ?? "" : "";
   }
@@ -282,6 +364,11 @@ function buildStepRows(container: HTMLElement | null): SummaryRow[] {
       (control) =>
         control.name.length > 0 &&
         !(control instanceof HTMLInputElement && control.type === "hidden") &&
+        !(
+          control instanceof HTMLInputElement &&
+          (control.type === "radio" || control.type === "checkbox") &&
+          !control.checked
+        ) &&
         !control.disabled,
     )
     .map((control) => ({
@@ -342,6 +429,13 @@ export function AdminUserDirectCreatePanel({
   const [currentStep, setCurrentStep] = useState(0);
   const [summary, setSummary] = useState<SummaryGroup[]>([]);
   const [formKey, setFormKey] = useState(0);
+  const [temporaryPassword, setTemporaryPassword] = useState("");
+  const [showMoreAffiliation, setShowMoreAffiliation] = useState(false);
+  const [affiliationValues, setAffiliationValues] = useState<AffiliationValues>(
+    EMPTY_AFFILIATION_VALUES,
+  );
+  const [defaultScopeId, setDefaultScopeId] = useState("");
+  const [scopeAutoLabel, setScopeAutoLabel] = useState<string | null>(null);
   const detailsRef = useRef<HTMLDetailsElement>(null);
   const stepRefs = useRef<Array<HTMLDivElement | null>>([]);
   const allowedScopeTypes = selectedRole
@@ -388,7 +482,10 @@ export function AdminUserDirectCreatePanel({
     setError(null);
 
     void loadAdminUsersOptions()
-      .then(setPayload)
+      .then((loadedPayload) => {
+        setPayload(loadedPayload);
+        setTemporaryPassword(generateTemporaryPassword());
+      })
       .catch(() => {
         setError("회원 등록 선택값을 불러오지 못했습니다.");
       })
@@ -413,6 +510,77 @@ export function AdminUserDirectCreatePanel({
     }));
   }
 
+  // 2단계(소속)에서 고른 값을 읽어 둔다. 역할을 고를 때 권한 범위 기본값으로 쓴다.
+  function readAffiliationValues(): AffiliationValues {
+    const container = stepRefs.current[AFFILIATION_STEP];
+    const values = { ...EMPTY_AFFILIATION_VALUES };
+
+    for (const scopeType of AFFILIATION_SCOPE_PRIORITY) {
+      const control = container?.querySelector(
+        `[name="${AFFILIATION_FIELD_BY_SCOPE[scopeType]}"]`,
+      );
+
+      if (control && isFormControl(control)) {
+        values[scopeType] = control.value;
+      }
+    }
+
+    return values;
+  }
+
+  function getScopeOptionLabel(scopeType: AffiliationScopeType, id: string) {
+    const options = scopeOptionsPayload?.options;
+
+    if (!options) {
+      return null;
+    }
+
+    if (scopeType === "country") {
+      return options.countries.find((country) => country.id === id)?.name ?? null;
+    }
+
+    const list =
+      scopeType === "organization"
+        ? options.organizations
+        : scopeType === "church"
+          ? options.churches
+          : options.groups;
+
+    return list.find((item) => item.id === id)?.name ?? null;
+  }
+
+  // 역할이 허용하는 범위 중, 소속에서 고른 가장 작은 단위를 기본값으로 고른다.
+  // 화면 기본값일 뿐이며 서버로는 지금과 같은 scope_type / scope_id 가 전송된다.
+  function applyDefaultScope(role: UserRole | "", values: AffiliationValues) {
+    const allowed = role ? ROLE_SCOPE_RULES[role] ?? [] : [];
+
+    for (const scopeType of AFFILIATION_SCOPE_PRIORITY) {
+      const id = values[scopeType];
+
+      if (!id || !allowed.includes(scopeType)) {
+        continue;
+      }
+
+      const label = getScopeOptionLabel(scopeType, id);
+
+      if (label) {
+        setSelectedScopeType(scopeType);
+        setDefaultScopeId(id);
+        setScopeAutoLabel(`${formatScope(scopeType, null)} · ${label}`);
+        return;
+      }
+    }
+
+    setSelectedScopeType("");
+    setDefaultScopeId("");
+    setScopeAutoLabel(null);
+  }
+
+  function handleRoleChange(role: UserRole) {
+    setSelectedRole(role);
+    applyDefaultScope(role, affiliationValues);
+  }
+
   function goToStep(step: number) {
     setCurrentStep(step);
     window.requestAnimationFrame(() => {
@@ -426,6 +594,16 @@ export function AdminUserDirectCreatePanel({
     if (invalidControl) {
       invalidControl.reportValidity();
       return;
+    }
+
+    if (currentStep === AFFILIATION_STEP) {
+      const values = readAffiliationValues();
+      setAffiliationValues(values);
+
+      // 역할을 이미 골랐다가 소속을 고치러 돌아온 경우에도 범위를 다시 맞춘다.
+      if (selectedRole) {
+        applyDefaultScope(selectedRole, values);
+      }
     }
 
     if (currentStep === LAST_INPUT_STEP) {
@@ -477,6 +655,11 @@ export function AdminUserDirectCreatePanel({
     setSelectedScopeType("");
     setSummary([]);
     setCurrentStep(0);
+    setShowMoreAffiliation(false);
+    setAffiliationValues(EMPTY_AFFILIATION_VALUES);
+    setDefaultScopeId("");
+    setScopeAutoLabel(null);
+    setTemporaryPassword(generateTemporaryPassword());
 
     const details = detailsRef.current;
 
@@ -585,16 +768,30 @@ export function AdminUserDirectCreatePanel({
                 <span className="text-sm font-medium text-ink-base">
                   임시 비밀번호
                 </span>
-                <input
-                  className="rounded-control border border-line-base px-3 py-2 font-sans tracking-normal"
-                  maxLength={72}
-                  minLength={8}
-                  name="temporary_password"
-                  required
-                  type="text"
-                />
+                <div className="flex gap-2">
+                  <input
+                    className="min-w-0 flex-1 rounded-control border border-line-base px-3 py-2 font-mono tracking-normal"
+                    maxLength={72}
+                    minLength={8}
+                    name="temporary_password"
+                    onChange={(event) =>
+                      setTemporaryPassword(event.currentTarget.value)
+                    }
+                    required
+                    type="text"
+                    value={temporaryPassword}
+                  />
+                  <button
+                    className="shrink-0 rounded-control border border-line-base px-3 py-2 text-sm font-medium text-ink-base hover:bg-surface-sunken"
+                    onClick={() => setTemporaryPassword(generateTemporaryPassword())}
+                    type="button"
+                  >
+                    새로 만들기
+                  </button>
+                </div>
                 <span className="text-xs leading-5 text-ink-faint">
-                  8자 이상. 등록이 끝나면 회원에게 보낼 안내문에 함께 담깁니다.
+                  자동으로 만들어 두었습니다. 직접 바꿔도 됩니다(8자 이상). 등록이
+                  끝나면 회원에게 보낼 안내문에 함께 담깁니다.
                 </span>
               </label>
             </div>
@@ -623,11 +820,14 @@ export function AdminUserDirectCreatePanel({
                     regions: payload.optionErrors?.regions,
                   }}
                   groupOptions={payload.options.groups}
+                  hideSecondaryFields={!showMoreAffiliation}
                   onQuickCreated={handleAffiliationQuickCreated}
                   organizationOptions={payload.options.organizations}
                   regionOptions={payload.options.regions}
                 />
-                <label className="grid gap-2">
+                <label
+                  className={`${showMoreAffiliation ? "grid" : "hidden"} gap-2`}
+                >
                   <span className="text-sm font-medium text-ink-base">
                     소속 직분
                   </span>
@@ -645,6 +845,16 @@ export function AdminUserDirectCreatePanel({
                   </select>
                 </label>
               </div>
+              <button
+                aria-expanded={showMoreAffiliation}
+                className="justify-self-start rounded-control border border-line-base px-3 py-2 text-sm font-medium text-ink-base hover:bg-surface-sunken"
+                onClick={() => setShowMoreAffiliation((current) => !current)}
+                type="button"
+              >
+                {showMoreAffiliation
+                  ? "접기 ▴"
+                  : "더 보기: 지역/도시, 그룹/팀/목장, 직분 ▾"}
+              </button>
             </div>
 
             {/* 3단계: 역할 */}
@@ -654,45 +864,81 @@ export function AdminUserDirectCreatePanel({
                 stepRefs.current[2] = element;
               }}
             >
-              <div className="rounded-md border border-amber-100 bg-amber-50 px-3 py-2 text-sm leading-6 text-amber-900">
-                <p>
-                  권한 범위는 회원 소속 정보와 다를 수 있습니다. 관리자 권한은
-                  해당 범위의 사용자와 기록에 접근할 수 있으므로 신중히
-                  선택하세요.
-                </p>
-                <p className="mt-1 text-xs">
+              <fieldset className="grid gap-3">
+                <legend className="mb-2 text-sm font-medium text-ink-base">
+                  시스템 역할
+                </legend>
+                {[
+                  { title: null, roles: BASIC_CARD_ROLES },
+                  { title: "관리자 역할", roles: ADMIN_ROLE_CARDS },
+                ].map((roleGroup) => (
+                  <div className="grid gap-2" key={roleGroup.title ?? "basic"}>
+                    {roleGroup.title ? (
+                      <p className="flex items-center gap-2 text-xs font-medium text-ink-muted">
+                        {roleGroup.title}
+                        <span className="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-amber-800">
+                          권한 주의
+                        </span>
+                      </p>
+                    ) : null}
+                    <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                      {roleGroup.roles.map((userRole) => {
+                        const isSelected = selectedRole === userRole;
+
+                        return (
+                          <label
+                            className={`flex cursor-pointer items-start gap-2 rounded-md border p-3 text-sm ${
+                              isSelected
+                                ? "border-navy-900 bg-surface-sunken ring-1 ring-navy-900"
+                                : "border-line-base hover:bg-surface-sunken"
+                            }`}
+                            key={userRole}
+                          >
+                            <input
+                              checked={isSelected}
+                              className="mt-1"
+                              data-summary-label="시스템 역할"
+                              data-summary-value={getRoleLabel(userRole)}
+                              name="role"
+                              onChange={() => handleRoleChange(userRole)}
+                              required
+                              type="radio"
+                              value={userRole}
+                            />
+                            <span className="grid gap-0.5">
+                              <span className="font-semibold text-ink-strong">
+                                {getRoleLabel(userRole)}
+                              </span>
+                              <span className="text-xs leading-5 text-ink-muted">
+                                {ROLE_DESCRIPTIONS[userRole] ?? ""}
+                              </span>
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
+                {selectedRole && ADMIN_LEVEL_ROLES.has(selectedRole) ? (
+                  <p className="rounded-md border border-amber-100 bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-900">
+                    이 역할은 선택한 범위 안의 회원과 기록을 관리할 수 있습니다.
+                    범위를 꼭 확인하세요.
+                  </p>
+                ) : null}
+                <p className="text-xs text-ink-faint">
                   최고관리자 권한은 이 화면에서 새로 추가할 수 없습니다.
                 </p>
-              </div>
+              </fieldset>
+
+              {scopeAutoLabel && selectedScopeType ? (
+                <p className="rounded-md border border-sky-100 bg-sky-50 px-3 py-2 text-sm text-sky-900">
+                  적용 범위를 2단계 소속에서 자동으로 골랐습니다:{" "}
+                  <strong className="font-semibold">{scopeAutoLabel}</strong>.
+                  다르면 아래에서 바꾸세요.
+                </p>
+              ) : null}
+
               <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-                <label className="grid gap-2">
-                  <span className="text-sm font-medium text-ink-base">
-                    시스템 역할
-                  </span>
-                  <select
-                    className="rounded-control border border-line-base px-3 py-2 font-sans tracking-normal"
-                    name="role"
-                    onChange={(event) => {
-                      setSelectedRole(event.currentTarget.value as UserRole | "");
-                      setSelectedScopeType("");
-                    }}
-                    required
-                    value={selectedRole}
-                  >
-                    <option value="">역할 선택</option>
-                    {MANAGEABLE_USER_ROLES.map((userRole) => (
-                      <option key={userRole} value={userRole}>
-                        {getRoleLabel(userRole)}
-                      </option>
-                    ))}
-                  </select>
-                  {selectedRole && ADMIN_LEVEL_ROLES.has(selectedRole) ? (
-                    <span className="text-xs leading-5 text-amber-700">
-                      관리자 권한은 선택한 범위 안의 관리 기능에 접근할 수
-                      있습니다.
-                    </span>
-                  ) : null}
-                </label>
                 <label className="grid gap-2">
                   <span className="text-sm font-medium text-ink-base">세대</span>
                   <select
@@ -721,9 +967,11 @@ export function AdminUserDirectCreatePanel({
                     className="rounded-control border border-line-base px-3 py-2 font-sans tracking-normal disabled:bg-surface-sunken disabled:text-ink-faint"
                     disabled={!selectedRole}
                     name="scope_type"
-                    onChange={(event) =>
-                      setSelectedScopeType(event.currentTarget.value as ScopeType | "")
-                    }
+                    onChange={(event) => {
+                      setSelectedScopeType(event.currentTarget.value as ScopeType | "");
+                      setDefaultScopeId("");
+                      setScopeAutoLabel(null);
+                    }}
                     required
                     value={selectedScopeType}
                   >
@@ -755,7 +1003,8 @@ export function AdminUserDirectCreatePanel({
                 </label>
                 <ScopeIdField
                   coachOptions={coachOptions}
-                  key={selectedScopeType}
+                  defaultScopeId={defaultScopeId}
+                  key={`${selectedRole}-${selectedScopeType}-${defaultScopeId}`}
                   optionsPayload={scopeOptionsPayload ?? payload}
                   scopeType={selectedScopeType}
                 />

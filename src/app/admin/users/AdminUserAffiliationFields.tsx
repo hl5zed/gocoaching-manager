@@ -59,6 +59,7 @@ export function AdminUserAffiliationFields({
   regionOptions,
   allowQuickCreate = false,
   onQuickCreated,
+  hideSecondaryFields = false,
 }: {
   churchOptions?: AdminLookupSummary[];
   countryOptions?: AdminCountrySummary[];
@@ -71,7 +72,11 @@ export function AdminUserAffiliationFields({
   allowQuickCreate?: boolean;
   // "새로 추가"로 기관/세부 교회/그룹을 만들었을 때 호출된다(선택).
   onQuickCreated?: (created: AffiliationQuickCreated) => void;
+  // true면 지역/도시와 그룹/팀/목장 칸을 화면에서만 숨긴다(값은 그대로 제출됨).
+  // 직접 회원 등록의 "더 보기" 접기용. 기본값 false라 다른 화면은 그대로다.
+  hideSecondaryFields?: boolean;
 }) {
+  const secondaryFieldClassName = `${hideSecondaryFields ? "hidden" : "grid"} gap-1 text-sm`;
   // "새로 추가"로 만든 항목. 서버 목록과 합쳐서 보여 준다.
   const [addedRegions, setAddedRegions] = useState<AdminLookupSummary[]>([]);
   const [addedOrganizations, setAddedOrganizations] = useState<
@@ -361,7 +366,7 @@ export function AdminUserAffiliationFields({
       </label>
 
       {hasRegionOptions ? (
-        <label className="grid gap-1 text-sm">
+        <label className={secondaryFieldClassName}>
           <span className="font-medium text-ink-base">
             <I18nText k="members.regionCity" fallback="지역/도시" />
           </span>
@@ -386,7 +391,7 @@ export function AdminUserAffiliationFields({
           ) : null}
         </label>
       ) : (
-        <div className="grid gap-1 text-sm">
+        <div className={secondaryFieldClassName}>
           <input name="region_id" type="hidden" value={regionId} />
           <span className="font-medium text-ink-base">
             <I18nText k="members.regionCity" fallback="지역/도시" />
@@ -475,7 +480,7 @@ export function AdminUserAffiliationFields({
       )}
 
       {hasGroupOptions ? (
-        <label className="grid gap-1 text-sm">
+        <label className={secondaryFieldClassName}>
           <span className="font-medium text-ink-base">
             <I18nText k="members.groupTeam" fallback="그룹/팀/목장" />
           </span>
@@ -504,7 +509,7 @@ export function AdminUserAffiliationFields({
           ) : null}
         </label>
       ) : (
-        <div className="grid gap-1 text-sm">
+        <div className={secondaryFieldClassName}>
           <input name="group_id" type="hidden" value={groupId} />
           <span className="font-medium text-ink-base">
             <I18nText k="members.groupTeam" fallback="그룹/팀/목장" />
