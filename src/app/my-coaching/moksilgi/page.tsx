@@ -19,7 +19,9 @@ import { Button } from "@/components/ui/Button";
 import { Card, CardContent } from "@/components/ui/Card";
 import { I18nText } from "@/lib/i18n/I18nProvider";
 import {
+  applyMyMoksilgiAreaTemplate,
   deleteMyMoksilgiDetailGoal,
+  getActiveMoksilgiAreaTemplateOptions,
   getMyMoksilgi,
   isCustomMoksilgiArea,
   saveMyMoksilgiAreaLabel,
@@ -29,6 +31,7 @@ import {
   type MoksilgiCoreValue,
   type MoksilgiDetailGoal,
   type MoksilgiGoalArea,
+  type MoksilgiAreaTemplateOption,
   type MoksilgiPlan,
 } from "@/lib/api/my-coaching/moksilgi";
 import { getMoksilgiVersions } from "@/lib/api/my-coaching/moksilgi-versions";
@@ -460,6 +463,19 @@ async function saveAreaLabelAction(formData: FormData) {
   redirect(detailGoalRedirectUrl("saved", "area-label", areaId, areaAnchorId(areaId)));
 }
 
+// 관리자가 만든 영역 양식을 골라 목표 1~4 칸 이름을 한 번에 바꾼다.
+async function applyAreaTemplateAction(formData: FormData) {
+  "use server";
+
+  const result = await applyMyMoksilgiAreaTemplate(formData);
+
+  if (!result.ok) {
+    redirect("/my-coaching/moksilgi?error=area-template#section-strategy");
+  }
+
+  redirect("/my-coaching/moksilgi?saved=area-template#section-strategy");
+}
+
 async function deleteDetailGoalAction(formData: FormData) {
   "use server";
 
@@ -829,11 +845,14 @@ export default async function MyMoksilgiPage({
     is_approved: boolean;
   }> = [];
   let coachReviews: CoacheeReviewItem[] = [];
+  let areaTemplates: MoksilgiAreaTemplateOption[] = [];
   if (plan) {
-    const [versionsResult, reviewsResult] = await Promise.all([
+    const [versionsResult, reviewsResult, templateOptions] = await Promise.all([
       getMoksilgiVersions(plan.id),
       getMyMoksilgiCoachReviews(plan.id),
+      getActiveMoksilgiAreaTemplateOptions(),
     ]);
+    areaTemplates = templateOptions;
     if (versionsResult.ok) {
       versions = versionsResult.data;
     }
@@ -1043,6 +1062,75 @@ export default async function MyMoksilgiPage({
                     </a>
                     에서 매일 실행을 체크하고 달성률을 확인할 수 있습니다.
                   </p>
+                  {saved === "area-template" ? (
+                    <p className="rounded-control border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-700">
+                      영역 양식을 적용했습니다. 아래 목표 영역 이름을 확인하세요.
+                    </p>
+                  ) : null}
+                  {error === "area-template" ? (
+                    <p className="rounded-control border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
+                      영역 양식을 적용하지 못했습니다. 잠시 후 다시 시도하세요.
+                    </p>
+                  ) : null}
+                  {result.data.plan && areaTemplates.length > 0 ? (
+                    <details className="rounded-control border border-line-base bg-surface-app">
+                      <summary className="cursor-pointer px-3 py-2.5 text-sm font-medium text-ink-base">
+                        영역 양식으로 한 번에 바꾸기
+                        <span className="ml-2 text-xs font-normal text-ink-muted">
+                          목회코칭 등 자체 영역을 쓰는 경우
+                        </span>
+                      </summary>
+                      <form
+                        action={applyAreaTemplateAction}
+                        className="space-y-3 border-t border-line-soft px-3 py-3"
+                      >
+                        <input name="plan_id" type="hidden" value={result.data.plan.id} />
+                        <fieldset className="space-y-2">
+                          <legend className="sr-only">적용할 영역 양식</legend>
+                          {areaTemplates.map((template, index) => (
+                            <label
+                              className="flex cursor-pointer items-start gap-2 rounded-control border border-line-soft bg-surface-card p-3 text-sm"
+                              key={template.id}
+                            >
+                              <input
+                                className="mt-1"
+                                defaultChecked={index === 0}
+                                name="template_id"
+                                type="radio"
+                                value={template.id}
+                              />
+                              <span className="min-w-0">
+                                <span className="block font-medium text-ink-base">{template.name}</span>
+                                <span className="mt-0.5 block text-xs text-ink-muted">
+                                  {template.areas
+                                    .map((area, areaIndex) => `목표 ${areaIndex + 1}: ${area.title}`)
+                                    .join(" · ")}
+                                </span>
+                                {template.description ? (
+                                  <span className="mt-0.5 block text-xs text-ink-faint">
+                                    {template.description}
+                                  </span>
+                                ) : null}
+                              </span>
+                            </label>
+                          ))}
+                        </fieldset>
+                        <p className="text-xs leading-5 text-ink-muted">
+                          목표 영역 이름과 설명만 바뀝니다. 이미 적은 세부 목표와 기록은 그대로 남고,
+                          양식에 없는 칸은 기본 이름(영적/지적/육체적/사회적)으로 돌아갑니다.
+                        </p>
+                        <div className="flex justify-end">
+                          <ConfirmSubmitButton
+                            confirmDescription="목표 영역 이름과 설명이 양식대로 바뀝니다. 세부 목표와 기록은 그대로 남습니다."
+                            confirmTitle="이 양식을 적용할까요?"
+                            icon="check"
+                          >
+                            양식 적용
+                          </ConfirmSubmitButton>
+                        </div>
+                      </form>
+                    </details>
+                  ) : null}
                   {!result.data.plan ? (
                     <p className="text-sm text-ink-base">
                       <I18nText

@@ -208,9 +208,10 @@ export default async function AdminMoksilgiTemplatesPage({
       ) : null}
 
       <div className="mb-6 rounded-control border border-line-base bg-surface-sunken px-4 py-3 text-sm leading-6 text-ink-muted">
-        코치이가 목실기 작성 화면에서 양식을 고르면 목표 1~4 칸의 이름이 양식대로 바뀝니다. 양식을
-        나중에 고쳐도 이미 적용한 코치이의 이름은 바뀌지 않습니다. 코치이 화면의 양식 선택 기능은
-        다음 단계에서 추가됩니다.
+        코치이가 목실기 작성 화면의 &quot;영역 양식으로 한 번에 바꾸기&quot;에서 양식을 고르면 목표
+        1~4 칸의 이름이 양식대로 바뀌고, 양식에 없는 칸은 기본 이름으로 돌아갑니다. 양식을 나중에
+        고쳐도 이미 적용한 코치이의 이름은 바뀌지 않습니다. &quot;코치이에게 보이기&quot;를 켠 양식만
+        선택 목록에 나옵니다.
       </div>
 
       <section className="space-y-3">

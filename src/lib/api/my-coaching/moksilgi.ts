@@ -2,6 +2,10 @@ import { getSession } from "@/lib/auth/getSession";
 import { getVerifiedProfileId } from "@/lib/auth/verified-identity";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { createMoksilgiVersion } from "./moksilgi-versions";
+import {
+  getMoksilgiAreaTemplates,
+  type MoksilgiAreaTemplate,
+} from "@/lib/api/admin/moksilgi-templates";
 import type { ServiceClient } from "./context";
 import type {
   InsertDto,
@@ -1264,6 +1268,119 @@ export async function saveMyMoksilgiAreaLabel(
     profileId: context.profileId,
     serviceClient: context.serviceClient,
   });
+  return { ok: true, planId: plan.id };
+}
+
+export type MoksilgiAreaTemplateOption = Pick<
+  MoksilgiAreaTemplate,
+  "id" | "name" | "description" | "areas"
+>;
+
+// 관리자가 만든 영역 양식 중 코치이에게 보이도록 켠 것만 돌려준다.
+export async function getActiveMoksilgiAreaTemplateOptions(): Promise<MoksilgiAreaTemplateOption[]> {
+  const { templates } = await getMoksilgiAreaTemplates();
+
+  return templates
+    .filter((template) => template.is_active)
+    .map(({ id, name, description, areas }) => ({ id, name, description, areas }));
+}
+
+/**
+ * 영역 양식을 적용한다: 양식의 n번째 영역 이름·설명이 목표 n번 칸에 들어간다.
+ * 양식에 없는 칸은 기본 이름(영적/지적/육체적/사회적)으로 되돌린다.
+ * 세부 목표·기록·area_key·성취율 계산은 바뀌지 않는다.
+ */
+export async function applyMyMoksilgiAreaTemplate(
+  formData: FormData,
+): Promise<SaveMoksilgiResult> {
+  const context = await getCurrentProfileContext();
+
+  if (!context.ok) {
+    return { ok: false, error: context.error };
+  }
+
+  const planId = normalizeString(formData.get("plan_id"));
+  const templateId = normalizeString(formData.get("template_id"));
+  const templates = await getActiveMoksilgiAreaTemplateOptions();
+  const template = templates.find((item) => item.id === templateId);
+
+  if (!template) {
+    return {
+      ok: false,
+      error: { code: "NOT_FOUND", message: "적용할 영역 양식을 찾을 수 없습니다." },
+    };
+  }
+
+  const { data: plan, error: planError } = await getOwnedPlan(
+    context.serviceClient,
+    context.profileId,
+  );
+
+  if (planError || !plan || plan.id !== planId) {
+    return {
+      ok: false,
+      error: { code: "NOT_FOUND", message: "목실기 정보를 찾을 수 없습니다." },
+    };
+  }
+
+  const { data: areas, error: areasError } = await areaTable(context.serviceClient)
+    .select(AREA_SELECT)
+    .eq("plan_id", plan.id)
+    .is("deleted_at", null)
+    .order("sort_order", { ascending: true });
+
+  if (areasError) {
+    return {
+      ok: false,
+      error: { code: "MOKSILGI_QUERY_FAILED", message: "목표 영역을 불러올 수 없습니다." },
+    };
+  }
+
+  const visibleAreas = (areas ?? []).filter((area) => !HIDDEN_AREA_KEYS.has(area.area_key));
+  const now = new Date().toISOString();
+  let changedCount = 0;
+
+  for (const [index, area] of visibleAreas.entries()) {
+    const defaults = DEFAULT_AREAS.find((item) => item.area_key === area.area_key);
+    if (!defaults) {
+      continue;
+    }
+
+    const templateArea = template.areas[index];
+    const nextTitle = templateArea ? templateArea.title : defaults.area_title;
+    const nextSubtitle = templateArea ? templateArea.subtitle : defaults.area_subtitle;
+
+    if (area.area_title === nextTitle && (area.area_subtitle ?? null) === nextSubtitle) {
+      continue;
+    }
+
+    const { data: updatedArea, error } = await areaTable(context.serviceClient)
+      .update({ area_title: nextTitle, area_subtitle: nextSubtitle, updated_at: now })
+      .eq("id", area.id)
+      .eq("plan_id", plan.id)
+      .is("deleted_at", null)
+      .select("id")
+      .maybeSingle();
+
+    if (error || !updatedArea) {
+      return {
+        ok: false,
+        error: { code: "SAVE_FAILED", message: "영역 양식을 적용하지 못했습니다." },
+      };
+    }
+
+    changedCount += 1;
+  }
+
+  if (changedCount > 0) {
+    await markPlanSelfUpdated({
+      changeReason: `목표 영역 양식 적용: ${template.name}`,
+      plan,
+      profileId: context.profileId,
+      serviceClient: context.serviceClient,
+    });
+  }
+
   return { ok: true, planId: plan.id };
 }
 
