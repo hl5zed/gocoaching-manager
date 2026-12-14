@@ -14,14 +14,6 @@ export type GetMyMoksilgiReviewsResult =
   | { ok: true; data: CoacheeReviewItem[] }
   | { ok: false; error: string };
 
-type ProfileRow = { id: string };
-type ReviewRow = {
-  id: string;
-  review_status: string;
-  feedback_content: string | null;
-  created_at: string;
-};
-
 export async function getMyMoksilgiCoachReviews(
   planId: string,
 ): Promise<GetMyMoksilgiReviewsResult> {
@@ -52,7 +44,7 @@ export async function getMyMoksilgiCoachReviews(
       return { ok: false, error: "프로필을 찾을 수 없습니다." };
     }
 
-    profileId = (profileRaw as unknown as ProfileRow).id;
+    profileId = profileRaw.id;
   }
 
   // 내 목실기인지 확인과 리뷰 조회를 동시에 실행하고, 소유 확인에 실패하면 리뷰 결과는 버린다.
@@ -87,12 +79,11 @@ export async function getMyMoksilgiCoachReviews(
   return {
     ok: true,
     data: (reviewsRaw ?? []).map((r) => {
-      const row = r as unknown as ReviewRow;
       return {
-        id: row.id,
-        review_status: row.review_status as MoksilgiReviewStatus,
-        feedback_content: row.feedback_content,
-        created_at: row.created_at,
+        id: r.id,
+        review_status: r.review_status as MoksilgiReviewStatus,
+        feedback_content: r.feedback_content,
+        created_at: r.created_at,
       };
     }),
   };

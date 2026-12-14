@@ -17,46 +17,11 @@ type ExistingCountry = {
   code: string;
 };
 
-type CountryMutationRow = {
-  id: string;
-  name: string;
-  code: string;
-  is_active: boolean;
-  created_at: string;
-  updated_at: string;
-};
-
-type CountryInsertValues = {
-  name: string;
-  code: string;
-  is_active: boolean;
-};
-
 type CountryUpdateValues = {
   code?: string;
   is_active?: boolean;
   name?: string;
   updated_at: string;
-};
-
-type CountryMutationResult = Promise<{
-  data: CountryMutationRow | null;
-  error: { message?: string } | null;
-}>;
-
-type CountriesMutationTable = {
-  insert: (values: CountryInsertValues) => {
-    select: (columns: string) => {
-      single: () => CountryMutationResult;
-    };
-  };
-  update: (values: CountryUpdateValues) => {
-    eq: (column: "id", value: string) => {
-      select: (columns: string) => {
-        single: () => CountryMutationResult;
-      };
-    };
-  };
 };
 
 const noStoreHeaders = {
@@ -246,7 +211,7 @@ export async function POST(request: Request) {
     );
   }
 
-  const countriesTable = client.from("countries") as unknown as CountriesMutationTable;
+  const countriesTable = client.from("countries");
   const { data, error } = await countriesTable
     .insert({
       name,
@@ -376,7 +341,7 @@ export async function PATCH(request: Request) {
     );
   }
 
-  const countriesTable = client.from("countries") as unknown as CountriesMutationTable;
+  const countriesTable = client.from("countries");
   const { data, error } = await countriesTable
     .update(updateValues)
     .eq("id", id)

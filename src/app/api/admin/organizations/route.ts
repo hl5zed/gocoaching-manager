@@ -43,14 +43,6 @@ type OrganizationMutationRow = {
   deleted_at: string | null;
 };
 
-type OrganizationInsertValues = {
-  country_id: string;
-  default_timezone: string | null;
-  is_active: boolean;
-  name: string;
-  organization_type: OrganizationType;
-};
-
 type OrganizationUpdateValues = {
   country_id?: string;
   default_timezone?: string | null;
@@ -58,26 +50,6 @@ type OrganizationUpdateValues = {
   name?: string;
   organization_type?: OrganizationType;
   updated_at: string;
-};
-
-type OrganizationMutationResult = Promise<{
-  data: OrganizationMutationRow | null;
-  error: { code?: string; details?: string; message?: string } | null;
-}>;
-
-type OrganizationsMutationTable = {
-  insert: (values: OrganizationInsertValues) => {
-    select: (columns: string) => {
-      single: () => OrganizationMutationResult;
-    };
-  };
-  update: (values: OrganizationUpdateValues) => {
-    eq: (column: "id", value: string) => {
-      select: (columns: string) => {
-        single: () => OrganizationMutationResult;
-      };
-    };
-  };
 };
 
 const noStoreHeaders = {
@@ -410,7 +382,7 @@ export async function POST(request: Request) {
 
   const organizationsTable = client.from(
     "organizations",
-  ) as unknown as OrganizationsMutationTable;
+  );
   const { data, error } = await organizationsTable
     .insert({
       country_id: countryId,
@@ -614,7 +586,7 @@ export async function PATCH(request: Request) {
 
   const organizationsTable = client.from(
     "organizations",
-  ) as unknown as OrganizationsMutationTable;
+  );
   const { data, error } = await organizationsTable
     .update(updateValues)
     .eq("id", id)

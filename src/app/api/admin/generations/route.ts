@@ -19,53 +19,12 @@ type ExistingGeneration = {
   scope_id: string | null;
 };
 
-type GenerationMutationRow = {
-  id: string;
-  generation_number: number;
-  label: string;
-  scope_type: string;
-  scope_id: string | null;
-  is_active: boolean;
-  sort_order: number;
-  created_at: string;
-  updated_at: string;
-};
-
-type GenerationInsertValues = {
-  generation_number: number;
-  label: string;
-  scope_type: "global";
-  scope_id: null;
-  is_active: boolean;
-  sort_order: number;
-};
-
 type GenerationUpdateValues = {
   generation_number?: number;
   is_active?: boolean;
   label?: string;
   sort_order?: number;
   updated_at: string;
-};
-
-type GenerationMutationResult = Promise<{
-  data: GenerationMutationRow | null;
-  error: { message?: string } | null;
-}>;
-
-type GenerationsMutationTable = {
-  insert: (values: GenerationInsertValues) => {
-    select: (columns: string) => {
-      single: () => GenerationMutationResult;
-    };
-  };
-  update: (values: GenerationUpdateValues) => {
-    eq: (column: "id", value: string) => {
-      select: (columns: string) => {
-        single: () => GenerationMutationResult;
-      };
-    };
-  };
 };
 
 const noStoreHeaders = {
@@ -255,7 +214,7 @@ export async function POST(request: Request) {
   }
 
   const generationsTable = client
-    .from("generation_options") as unknown as GenerationsMutationTable;
+    .from("generation_options");
   const { data, error } = await generationsTable
     .insert({
       generation_number: generationNumber,
@@ -391,7 +350,7 @@ export async function PATCH(request: Request) {
   }
 
   const generationsTable = client
-    .from("generation_options") as unknown as GenerationsMutationTable;
+    .from("generation_options");
   const { data, error } = await generationsTable
     .update(updateValues)
     .eq("id", id)
