@@ -126,7 +126,7 @@ export async function createMoksilgiVersion(input: CreateVersionInput): Promise<
     plan_id: input.plan_id,
     version_number: input.version_number,
     version_type: input.version_type,
-    snapshot_json: input.snapshot_json as Json,
+    snapshot_json: input.snapshot_json as NonNullable<Json>,
     change_reason: input.change_reason ?? null,
     created_by: input.created_by,
     is_approved: input.version_type === "approved",

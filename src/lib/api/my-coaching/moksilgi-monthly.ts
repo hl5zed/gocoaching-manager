@@ -742,8 +742,8 @@ export async function saveMyMoksilgiMonthlyRecord(
     target_value: fallbackTarget,
     actual_value: actualValue,
     achievement_rate: achievementRate,
-    daily_checks_json: dailyChecks as unknown as Json,
-    weekly_counts_json: weeklyCounts as unknown as Json,
+    daily_checks_json: dailyChecks as unknown as NonNullable<Json>,
+    weekly_counts_json: weeklyCounts as unknown as NonNullable<Json>,
     comment,
     updated_at: now,
   };

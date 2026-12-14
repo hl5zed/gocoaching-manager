@@ -1046,7 +1046,7 @@ export async function saveMyMoksilgiPlan(
     vision_metrics: textFields.vision_metrics.value,
     vision_target: textFields.vision_target.value,
     vision_description: textFields.vision_description.value,
-    core_values_json: coreValuesFromForm(formData) as unknown as Json,
+    core_values_json: coreValuesFromForm(formData) as unknown as NonNullable<Json>,
     main_goal: textFields.main_goal.value,
     main_goal_description: textFields.main_goal_description.value,
     status,
@@ -1214,7 +1214,7 @@ export async function saveMyMoksilgiDetailGoal(
     monthly_target: monthlyTarget.value,
     unit: unit.value,
     measurement_type: measurementType,
-    strategies_json: strategiesFromForm(formData) as unknown as Json,
+    strategies_json: strategiesFromForm(formData) as unknown as NonNullable<Json>,
     updated_at: now,
   };
 

@@ -407,7 +407,7 @@ async function getAdminLookupOptions(
     };
   }
 
-  const items = ((data ?? []) as LookupRow[]).map((item) => ({
+  const items = ((data ?? []) as unknown as LookupRow[]).map((item) => ({
     id: item.id,
     name: getLookupLabel(item),
     church_id: item.church_id ?? null,
@@ -1265,7 +1265,7 @@ export async function getAdminUsers({
     };
   }
 
-  const profileRows = ((profiles ?? []) as AdminProfileRow[]).slice(0, safeLimit);
+  const profileRows = ((profiles ?? []) as unknown as AdminProfileRow[]).slice(0, safeLimit);
   const hasNext = (profiles?.length ?? 0) > safeLimit;
 
   if (profileRows.length === 0) {

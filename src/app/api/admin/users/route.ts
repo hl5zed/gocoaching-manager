@@ -764,7 +764,7 @@ async function handleRoleAdd({
     .from("user_roles")
     .select("id")
     .eq("profile_id", profileId)
-    .eq("role", role)
+    .eq("role", role as UserRole)
     .is("deleted_at", null)
     .limit(1)
     .maybeSingle();
@@ -1282,7 +1282,7 @@ async function handleRoleScopeUpdate({
     .select("id")
     .eq("profile_id", profileId)
     .eq("role", currentRole.role)
-    .eq("scope_type", scopeType)
+    .eq("scope_type", scopeType as ScopeType)
     .eq("scope_id", scopeId)
     .neq("id", roleId)
     .is("deleted_at", null)

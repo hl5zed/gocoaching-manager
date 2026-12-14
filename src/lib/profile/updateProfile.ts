@@ -267,7 +267,7 @@ export async function updateProfile(body: unknown): Promise<UpdateProfileResult>
       };
     }
 
-    const oldSafeProfile = oldProfile as SafeProfile;
+    const oldSafeProfile = oldProfile as unknown as SafeProfile;
     const profilesTable = supabase.from("profiles") as any;
 
     const { data: updatedProfile, error: updateError } = await profilesTable

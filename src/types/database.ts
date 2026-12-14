@@ -16,6 +16,8 @@
 //   repository yet.
 // =============================================================================
 
+import type { Database as GeneratedDatabase } from "./supabase";
+
 export type Json =
   | string
   | number
@@ -2053,11 +2055,60 @@ type PublicEnums = {
   risk_level_enum: RiskLevel;
 };
 
+// -----------------------------------------------------------------------------
+// Database 타입 (2026-12-14 전환)
+//   - 기본은 운영 DB에서 생성한 타입(src/types/supabase.ts)을 쓴다.
+//     테이블 목록·컬럼·관계(Relationships)·함수는 실제 DB를 그대로 따른다.
+//   - DB는 역할·상태 같은 값을 text + CHECK로 저장해서 생성 타입에서는 string이 된다.
+//     위의 TablesMap(수동 타입)이 더 좁은 타입(예: "coach" | "coachee")을 갖고 있으면
+//     그 컬럼만 수동 타입으로 덮어쓴다. DB가 null을 허용하면 null은 그대로 남긴다.
+//   - TablesMap에만 있고 DB에 없는 테이블·컬럼은 무시된다.
+// -----------------------------------------------------------------------------
+type GeneratedPublic = GeneratedDatabase["public"];
+type GeneratedTables = GeneratedPublic["Tables"];
+
+type NarrowColumn<Manual, Generated> = [Manual] extends [Generated]
+  ? null extends Generated
+    ? Manual | null
+    : Manual
+  : Generated;
+
+type NarrowColumns<Generated, Manual> = {
+  [K in keyof Generated]: K extends keyof Manual
+    ? NarrowColumn<Manual[K], Generated[K]>
+    : Generated[K];
+};
+
+type NarrowTable<
+  Generated extends {
+    Row: unknown;
+    Insert: unknown;
+    Update: unknown;
+    Relationships: unknown;
+  },
+  Manual,
+> = Manual extends { Row: infer ManualRow; Insert: infer ManualInsert; Update: infer ManualUpdate }
+  ? {
+      Row: NarrowColumns<Generated["Row"], ManualRow>;
+      Insert: NarrowColumns<Generated["Insert"], ManualInsert>;
+      Update: NarrowColumns<Generated["Update"], ManualUpdate>;
+      Relationships: Generated["Relationships"];
+    }
+  : Generated;
+
+type NarrowedTables = {
+  [T in keyof GeneratedTables]: T extends keyof TablesMap
+    ? NarrowTable<GeneratedTables[T], TablesMap[T]>
+    : GeneratedTables[T];
+};
+
 export type Database = {
+  __InternalSupabase: GeneratedDatabase["__InternalSupabase"];
   public: {
-    Tables: TablesMap;
-    Views: Record<string, never>;
-    Functions: {
+    Tables: NarrowedTables;
+    Views: GeneratedPublic["Views"];
+    // accept_invitation은 앱이 p_full_name에 null을 넘기므로(초대 수락 LOCK 흐름) 기존 수동 정의를 유지한다.
+    Functions: Omit<GeneratedPublic["Functions"], "accept_invitation"> & {
       accept_invitation: {
         Args: {
           p_token: string;
@@ -2069,7 +2120,8 @@ export type Database = {
         Returns: Json;
       };
     };
-    Enums: PublicEnums;
+    Enums: GeneratedPublic["Enums"];
+    CompositeTypes: GeneratedPublic["CompositeTypes"];
   };
 };
 

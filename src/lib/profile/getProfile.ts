@@ -100,7 +100,7 @@ export async function getProfile(): Promise<GetProfileResult> {
       };
     }
 
-    const safeProfile = profile as SafeProfile;
+    const safeProfile = profile as unknown as SafeProfile;
 
     const { data: roles, error: rolesError } = await supabase
       .from("user_roles")
