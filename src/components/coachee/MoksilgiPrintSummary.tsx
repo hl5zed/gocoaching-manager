@@ -1,10 +1,11 @@
 import type { ReactNode } from "react";
 import { I18nText } from "@/lib/i18n/I18nProvider";
-import type {
-  MoksilgiCoreValue,
-  MoksilgiDetailGoal,
-  MoksilgiGoalArea,
-  MoksilgiPlan,
+import {
+  isCustomMoksilgiArea,
+  type MoksilgiCoreValue,
+  type MoksilgiDetailGoal,
+  type MoksilgiGoalArea,
+  type MoksilgiPlan,
 } from "@/lib/api/my-coaching/moksilgi";
 import type { Json } from "@/types/database";
 
@@ -416,10 +417,15 @@ export function MoksilgiPrintSummary({
               <div className="print-card" key={area.id}>
                 <div>
                   <h3 className="text-[12px] font-semibold text-ink-strong">
-                    <I18nText
-                      k={AREA_TRANSLATION_KEY_BY_AREA_KEY[area.area_key].title}
-                      fallback={`목표 ${area.sort_order}: ${area.area_title}`}
-                    />
+                    {/* 사용자가 직접 정한 영역 이름은 번역 문구 대신 그대로 인쇄한다. */}
+                    {isCustomMoksilgiArea(area) ? (
+                      `목표 ${area.sort_order}: ${area.area_title}`
+                    ) : (
+                      <I18nText
+                        k={AREA_TRANSLATION_KEY_BY_AREA_KEY[area.area_key].title}
+                        fallback={`목표 ${area.sort_order}: ${area.area_title}`}
+                      />
+                    )}
                   </h3>
                   <div className="mt-2 space-y-3">
                     {goals.map(({ goal, strategies }) => (

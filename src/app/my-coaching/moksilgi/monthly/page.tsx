@@ -21,8 +21,10 @@ import { I18nText } from "@/lib/i18n/I18nProvider";
 import {
   getMyMoksilgiMonthly,
   saveMyMoksilgiMonthlyRecord,
+  type MoksilgiMonthlyArea,
   type MoksilgiMonthlySummary,
 } from "@/lib/api/my-coaching/moksilgi-monthly";
+import { isCustomMoksilgiArea } from "@/lib/api/my-coaching/moksilgi";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import {
   getCurrentMonthInTimezone,
@@ -266,9 +268,11 @@ function average(values: number[]) {
 }
 
 function Summary({
+  areas = [],
   summaries,
   selectedMonth,
 }: {
+  areas?: MoksilgiMonthlyArea[];
   summaries: MoksilgiMonthlySummary[];
   selectedMonth: number;
 }) {
@@ -295,6 +299,11 @@ function Summary({
     { key: "physical", labelKey: "myCoaching.moksilgi.goal.physical.title", fallback: "목표 3: 육체적 성장" },
     { key: "social", labelKey: "myCoaching.moksilgi.goal.social.title", fallback: "목표 4: 사회적 성장" },
   ];
+  // 사용자가 영역 이름을 직접 정했으면 표 머리글에도 그 이름을 보인다.
+  const customAreaTitle = (key: MoksilgiAreaKey) => {
+    const area = areas.find((item) => item.area_key === key);
+    return area && isCustomMoksilgiArea(area) ? `목표 ${area.sort_order}: ${area.area_title}` : null;
+  };
 
   return (
     <Card className="border-line-base bg-surface-card">
@@ -316,7 +325,9 @@ function Summary({
                         aria-hidden
                         className={`h-2 w-2 shrink-0 rounded-full ${AREA_DOT_CLASS[col.key]}`}
                       />
-                      <I18nText k={col.labelKey} fallback={col.fallback} />
+                      {customAreaTitle(col.key) ?? (
+                        <I18nText k={col.labelKey} fallback={col.fallback} />
+                      )}
                     </span>
                   </th>
                 ))}
@@ -691,17 +702,26 @@ export default async function MoksilgiMonthlyPage({
                   defaultOpen={openAreaId === area.id}
                   areaKey={area.area_key}
                   areaSubtitle={
-                    <I18nText
-                      k={AREA_TRANSLATION_KEY_BY_AREA_KEY[area.area_key].subtitle}
-                      fallback={area.area_subtitle ?? ""}
-                    />
+                    isCustomMoksilgiArea(area) ? (
+                      area.area_subtitle ?? ""
+                    ) : (
+                      <I18nText
+                        k={AREA_TRANSLATION_KEY_BY_AREA_KEY[area.area_key].subtitle}
+                        fallback={area.area_subtitle ?? ""}
+                      />
+                    )
                   }
                   areaTitle={
-                    <I18nText
-                      k={AREA_TRANSLATION_KEY_BY_AREA_KEY[area.area_key].title}
-                      fallback={`목표 ${area.sort_order}: ${area.area_title}`}
-                    />
+                    isCustomMoksilgiArea(area) ? (
+                      `목표 ${area.sort_order}: ${area.area_title}`
+                    ) : (
+                      <I18nText
+                        k={AREA_TRANSLATION_KEY_BY_AREA_KEY[area.area_key].title}
+                        fallback={`목표 ${area.sort_order}: ${area.area_title}`}
+                      />
+                    )
                   }
+                  customLabel={isCustomMoksilgiArea(area)}
                   detailGoalCount={areaGoals.length}
                   trailing={
                     <Badge tone={rateTone(areaAverage)}>
@@ -766,7 +786,11 @@ export default async function MoksilgiMonthlyPage({
               year={year}
             />
 
-            <Summary selectedMonth={month} summaries={result.data.yearlySummaries} />
+            <Summary
+              areas={result.data.areas}
+              selectedMonth={month}
+              summaries={result.data.yearlySummaries}
+            />
           </>
         )}
       </section>
