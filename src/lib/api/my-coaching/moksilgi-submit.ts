@@ -20,7 +20,16 @@ type UpdateChain = {
   update: (values: UpdateValues) => {
     eq: (col: string, val: string) => {
       eq: (col: string, val: string) => {
-        is: (col: string, val: null) => Promise<{ error: { message: string } | null }>;
+        eq: (col: "version_number", val: number) => {
+          is: (col: string, val: null) => {
+            select: (columns: "id") => {
+              maybeSingle: () => Promise<{
+                data: { id: string } | null;
+                error: { message: string } | null;
+              }>;
+            };
+          };
+        };
       };
     };
   };
@@ -87,7 +96,8 @@ export async function submitMoksilgiToCoach(
   const nextVersionNumber = (plan.version_number ?? 1) + 1;
   const now = new Date().toISOString();
 
-  const { error: updateError } = await (
+  // 읽은 버전 번호가 그대로일 때만 제출한다(동시 저장 시 같은 버전 번호를 두 번 쓰지 않도록).
+  const { data: updatedPlan, error: updateError } = await (
     supabase.from("moksilgi_plans") as unknown as UpdateChain
   )
     .update({
@@ -101,11 +111,21 @@ export async function submitMoksilgiToCoach(
     })
     .eq("id", planId)
     .eq("profile_id", profileId)
-    .is("deleted_at", null);
+    .eq("version_number", plan.version_number)
+    .is("deleted_at", null)
+    .select("id")
+    .maybeSingle();
 
   if (updateError) {
     console.error("[MOKSILGI_SUBMIT_UPDATE_FAILED]", updateError);
     return { ok: false, error: "제출에 실패했습니다." };
+  }
+
+  if (!updatedPlan) {
+    return {
+      ok: false,
+      error: "목실기가 방금 다른 곳에서 바뀌었습니다. 화면을 새로고침한 뒤 다시 제출해 주세요.",
+    };
   }
 
   // 제출 버전 스냅샷 생성 (실패해도 제출 자체는 성공 처리)

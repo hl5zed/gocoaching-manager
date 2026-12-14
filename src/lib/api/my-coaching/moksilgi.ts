@@ -317,6 +317,101 @@ function planTable(client: ServiceSupabaseClient) {
   return client.from("moksilgi_plans") as unknown as PlanTable;
 }
 
+// 버전 번호를 "읽은 값 그대로일 때만" 올리기 위한 좁은 타입(낙관적 잠금).
+type PlanVersionTable = {
+  select: (columns: "version_number") => {
+    eq: (column: "id", value: string) => {
+      eq: (column: "profile_id", value: string) => {
+        is: (column: "deleted_at", value: null) => {
+          maybeSingle: () => Promise<{
+            data: { version_number: number } | null;
+            error: PostgrestErrorLike | null;
+          }>;
+        };
+      };
+    };
+  };
+  update: (values: UpdateDto<"moksilgi_plans">) => {
+    eq: (column: "id", value: string) => {
+      eq: (column: "profile_id", value: string) => {
+        eq: (column: "version_number", value: number) => {
+          is: (column: "deleted_at", value: null) => {
+            select: (columns: typeof PLAN_SELECT) => {
+              maybeSingle: () => Promise<{
+                data: MoksilgiPlan | null;
+                error: PostgrestErrorLike | null;
+              }>;
+            };
+          };
+        };
+      };
+    };
+  };
+};
+
+function planVersionTable(client: ServiceSupabaseClient) {
+  return client.from("moksilgi_plans") as unknown as PlanVersionTable;
+}
+
+const PLAN_VERSION_BUMP_MAX_ATTEMPTS = 3;
+
+/**
+ * 계획 행을 고치면서 버전 번호를 1 올린다.
+ * 저장이 동시에 들어와 같은 번호를 두 번 쓰지 않도록, 읽은 번호가 DB에 그대로 있을 때만 갱신하고
+ * 그사이 다른 저장이 번호를 올렸으면 최신 번호를 다시 읽어 최대 3번까지 다시 시도한다.
+ * 성공하면 갱신된 계획 행(새 버전 번호 포함)을 돌려준다.
+ */
+async function updatePlanWithNextVersion({
+  expectedVersionNumber,
+  planId,
+  profileId,
+  serviceClient,
+  values,
+}: {
+  expectedVersionNumber: number;
+  planId: string;
+  profileId: string;
+  serviceClient: ServiceSupabaseClient;
+  values: Omit<UpdateDto<"moksilgi_plans">, "version_number">;
+}): Promise<{ ok: true; plan: MoksilgiPlan } | { ok: false; error: PostgrestErrorLike | null }> {
+  let expected = expectedVersionNumber;
+
+  for (let attempt = 0; attempt < PLAN_VERSION_BUMP_MAX_ATTEMPTS; attempt += 1) {
+    const { data: updatedPlan, error } = await planVersionTable(serviceClient)
+      .update({ ...values, version_number: expected + 1 })
+      .eq("id", planId)
+      .eq("profile_id", profileId)
+      .eq("version_number", expected)
+      .is("deleted_at", null)
+      .select(PLAN_SELECT)
+      .maybeSingle();
+
+    if (error) {
+      return { ok: false, error };
+    }
+
+    if (updatedPlan) {
+      return { ok: true, plan: updatedPlan };
+    }
+
+    // 갱신된 행이 없으면 다른 저장이 먼저 번호를 올린 것이다. 최신 번호로 다시 시도한다.
+    const { data: latest, error: latestError } = await planVersionTable(serviceClient)
+      .select("version_number")
+      .eq("id", planId)
+      .eq("profile_id", profileId)
+      .is("deleted_at", null)
+      .maybeSingle();
+
+    if (latestError || !latest) {
+      return { ok: false, error: latestError };
+    }
+
+    expected = latest.version_number;
+  }
+
+  return { ok: false, error: null };
+}
+
 function areaTable(client: ServiceSupabaseClient) {
   return client.from("moksilgi_goal_areas") as unknown as AreaTable;
 }
@@ -674,38 +769,37 @@ async function markPlanSelfUpdated({
   profileId: string;
   serviceClient: ServiceSupabaseClient;
 }) {
-  const nextVersionNumber = plan.version_number + 1;
   const now = new Date().toISOString();
-  const { error } = await planTable(serviceClient)
-    .update({
-      version_number: nextVersionNumber,
+  const result = await updatePlanWithNextVersion({
+    expectedVersionNumber: plan.version_number,
+    planId: plan.id,
+    profileId,
+    serviceClient,
+    values: {
       version_type: "self_updated",
       change_reason: changeReason,
       submitted_at: null,
       approved_at: null,
       approved_by_profile_id: null,
       updated_at: now,
-    })
-    .eq("id", plan.id)
-    .eq("profile_id", profileId)
-    .is("deleted_at", null)
-    .select("id")
-    .maybeSingle();
+    },
+  });
 
-  if (error) {
+  if (!result.ok) {
     console.error("[MOKSILGI_VERSION_STATUS_UPDATE_FAILED]", {
       planId: plan.id,
-      error,
+      error: result.error,
     });
     return;
   }
 
   await createCurrentPlanVersionSnapshot({
     changeReason,
+    knownPlan: result.plan,
     planId: plan.id,
     profileId,
     serviceClient,
-    versionNumber: nextVersionNumber,
+    versionNumber: result.plan.version_number,
   });
 }
 
@@ -943,26 +1037,27 @@ export async function saveMyMoksilgiPlan(
       return { ok: false, error: { code: "NOT_FOUND", message: "목실기 정보를 찾을 수 없습니다." } };
     }
 
-    const nextVersionNumber = existingPlan.version_number + 1;
-    const { data: updatedPlan, error } = await planTable(context.serviceClient)
-      .update({
+    const updateResult = await updatePlanWithNextVersion({
+      expectedVersionNumber: existingPlan.version_number,
+      planId,
+      profileId: context.profileId,
+      serviceClient: context.serviceClient,
+      values: {
         ...payload,
-        version_number: nextVersionNumber,
         version_type: "self_updated",
         change_reason: "목실기 기본 정보 수정",
         submitted_at: null,
         approved_at: null,
         approved_by_profile_id: null,
-      })
-      .eq("id", planId)
-      .eq("profile_id", context.profileId)
-      .is("deleted_at", null)
-      .select(PLAN_SELECT)
-      .maybeSingle();
+      },
+    });
 
-    if (error || !updatedPlan) {
+    if (!updateResult.ok) {
       return { ok: false, error: { code: "SAVE_FAILED", message: "목실기를 저장할 수 없습니다." } };
     }
+
+    const updatedPlan = updateResult.plan;
+    const nextVersionNumber = updatedPlan.version_number;
 
     // 기존 plan은 조회 시점(getMyMoksilgi)에 기본 영역이 이미 보장되므로 ensureDefaultAreas를 생략한다.
     await createCurrentPlanVersionSnapshot({
