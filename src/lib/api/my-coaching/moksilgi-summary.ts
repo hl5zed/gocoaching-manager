@@ -19,7 +19,7 @@ import {
   type MoksilgiPeriodSummaryRow,
 } from "@/lib/coaching/moksilgi-period";
 import { getMoksilgiContext, type ServiceClient } from "./context";
-import type { Tables } from "@/types/database";
+import type { MoksilgiAreaKey, Tables } from "@/types/database";
 
 type SafeError = {
   code:
@@ -63,6 +63,29 @@ export type MoksilgiSummaryAreaLabel = Pick<
   "area_key" | "area_title" | "area_subtitle" | "sort_order"
 >;
 
+// 지금 보이는 영역(숨긴 "사용 안 함" 영역 제외). 화면에서 어떤 열을 보일지만 정하고 계산에는 쓰지 않는다.
+function visibleAreaKeysQuery(serviceClient: ServiceClient, planId: string) {
+  return serviceClient
+    .from("moksilgi_goal_areas")
+    .select("area_key")
+    .eq("plan_id", planId)
+    .neq("area_key", "other")
+    .is("deleted_at", null);
+}
+
+// 조회에 실패해도 성취표는 그대로 보인다(빈 배열 = 화면에서 4영역 모두 표시).
+function toVisibleAreaKeys(result: {
+  data: Array<{ area_key: string }> | null;
+  error: unknown;
+}): MoksilgiAreaKey[] {
+  if (result.error) {
+    return [];
+  }
+  return (result.data ?? [])
+    .map((row) => row.area_key)
+    .filter((key): key is MoksilgiAreaKey => (MOKSILGI_AREA_KEYS as string[]).includes(key));
+}
+
 function toAreaLabels(areas: DetailGoalAreaRow[]): MoksilgiSummaryAreaLabel[] {
   return areas.map((area) => ({
     area_key: area.area_key,
@@ -90,6 +113,8 @@ export type MoksilgiPersonalSummaryResult =
       data: {
         plan: PlanRow | null;
         areaLabels: MoksilgiSummaryAreaLabel[];
+        /** 지금 보이는 영역 키. 빈 배열이면 화면은 4영역을 모두 보인다. */
+        visibleAreaKeys: MoksilgiAreaKey[];
         rows: MoksilgiPersonalSummaryRow[];
         cumulativeRow: MoksilgiPersonalSummaryRow;
         totalAchievementRate: number;
@@ -231,6 +256,7 @@ export async function getMyMoksilgiSummary(
       data: {
         plan: null,
         areaLabels: [],
+        visibleAreaKeys: [],
         rows,
         cumulativeRow,
         totalAchievementRate: 0,
@@ -241,7 +267,7 @@ export async function getMyMoksilgiSummary(
     };
   }
 
-  const [summariesResult, areasResult, recordsResult] = await Promise.all([
+  const [summariesResult, areasResult, recordsResult, visibleAreasResult] = await Promise.all([
     context.serviceClient
       .from("moksilgi_monthly_summaries")
       .select(SUMMARY_SELECT)
@@ -267,6 +293,7 @@ export async function getMyMoksilgiSummary(
       .eq("profile_id", context.profileId)
       .eq("year", year)
       .is("deleted_at", null),
+    visibleAreaKeysQuery(context.serviceClient, ownedPlan.id),
   ]);
 
   if (summariesResult.error || areasResult.error || recordsResult.error) {
@@ -351,6 +378,7 @@ export async function getMyMoksilgiSummary(
     data: {
       plan: ownedPlan,
       areaLabels: toAreaLabels(areas),
+      visibleAreaKeys: toVisibleAreaKeys(visibleAreasResult),
       rows,
       cumulativeRow,
       totalAchievementRate: cumulativeRow.average_rate,
@@ -389,6 +417,8 @@ export type MoksilgiPeriodSummaryResult =
       data: {
         plan: PlanRow | null;
         areaLabels: MoksilgiSummaryAreaLabel[];
+        /** 지금 보이는 영역 키. 빈 배열이면 화면은 4영역을 모두 보인다. */
+        visibleAreaKeys: MoksilgiAreaKey[];
         /** 기간이 없거나 잘못된 경우 빈 배열 — 호출부는 연도 기준 보기로 대체한다 */
         periodMonths: MoksilgiPeriodMonth[];
         rows: MoksilgiExcelPeriodSummaryRow[];
@@ -437,6 +467,7 @@ export async function getMyMoksilgiPeriodSummary(options?: {
       data: {
         plan: ownedPlan,
         areaLabels: [],
+        visibleAreaKeys: [],
         periodMonths: [],
         rows: [],
         cumulativeAreaRates: EMPTY_MOKSILGI_PERIOD_AREA_RATES,
@@ -451,7 +482,7 @@ export async function getMyMoksilgiPeriodSummary(options?: {
   const startYear = periodMonths[0].year;
   const endYear = periodMonths[periodMonths.length - 1].year;
 
-  const [areasResult, recordsResult] = await Promise.all([
+  const [areasResult, recordsResult, visibleAreasResult] = await Promise.all([
     context.serviceClient
       .from("moksilgi_goal_areas")
       .select(
@@ -470,6 +501,7 @@ export async function getMyMoksilgiPeriodSummary(options?: {
       .gte("year", startYear)
       .lte("year", endYear)
       .is("deleted_at", null),
+    visibleAreaKeysQuery(context.serviceClient, ownedPlan.id),
   ]);
 
   if (areasResult.error || recordsResult.error) {
@@ -518,6 +550,7 @@ export async function getMyMoksilgiPeriodSummary(options?: {
     data: {
       plan: ownedPlan,
       areaLabels: toAreaLabels(areas),
+      visibleAreaKeys: toVisibleAreaKeys(visibleAreasResult),
       periodMonths,
       rows,
       cumulativeAreaRates: {

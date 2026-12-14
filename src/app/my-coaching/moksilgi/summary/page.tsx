@@ -98,11 +98,32 @@ type GoalRates = Pick<
 const DEFAULT_SHORT_AREA_LABELS = ["영적", "지적", "육체", "사회"] as const;
 const SHORT_LABEL_AREA_KEYS = ["spiritual", "intellectual", "physical", "social"] as const;
 
+type ShortAreaKey = (typeof SHORT_LABEL_AREA_KEYS)[number];
+const SHORT_AREA_RATE_FIELD = {
+  spiritual: "spiritual_rate",
+  intellectual: "intellectual_rate",
+  physical: "physical_rate",
+  social: "social_rate",
+} as const satisfies Record<ShortAreaKey, string>;
+
+// "사용 안 함"으로 숨긴 영역은 막대·표에서 뺀다. 보이는 영역 정보가 없으면 4영역 모두 보인다.
+function visibleShortAreaKeys(visibleAreaKeys: readonly string[]): ShortAreaKey[] {
+  if (visibleAreaKeys.length === 0) {
+    return [...SHORT_LABEL_AREA_KEYS];
+  }
+  return SHORT_LABEL_AREA_KEYS.filter((key) => visibleAreaKeys.includes(key));
+}
+
 // 사용자가 영역 이름을 직접 정했으면 그 이름을, 아니면 기존 짧은 이름을 쓴다(표시 전용).
-function shortAreaLabels(areaLabels: MoksilgiSummaryAreaLabel[]): string[] {
-  return SHORT_LABEL_AREA_KEYS.map((key, index) => {
+function shortAreaLabels(
+  areaLabels: MoksilgiSummaryAreaLabel[],
+  areaKeys: readonly ShortAreaKey[] = SHORT_LABEL_AREA_KEYS,
+): string[] {
+  return areaKeys.map((key) => {
     const area = areaLabels.find((item) => item.area_key === key);
-    return area && isCustomMoksilgiArea(area) ? area.area_title : DEFAULT_SHORT_AREA_LABELS[index];
+    return area && isCustomMoksilgiArea(area)
+      ? area.area_title
+      : DEFAULT_SHORT_AREA_LABELS[SHORT_LABEL_AREA_KEYS.indexOf(key)];
   });
 }
 
@@ -116,19 +137,24 @@ function getGoalValues(row: GoalRates): [number, number, number, number] {
 }
 
 function GoalBars({
+  areaKeys = SHORT_LABEL_AREA_KEYS,
   labels = DEFAULT_SHORT_AREA_LABELS,
   row,
 }: {
+  areaKeys?: readonly ShortAreaKey[];
   labels?: readonly string[];
   row: GoalRates;
 }) {
   const values = getGoalValues(row);
   return (
     <div className="print-goal-bars flex flex-col gap-2">
-      {GOAL_LABELS.map((label, i) => (
+      {areaKeys.map((key, j) => {
+        const i = SHORT_LABEL_AREA_KEYS.indexOf(key);
+        const label = GOAL_LABELS[i];
+        return (
         <div className="flex items-center gap-2" key={label}>
-          <span className="w-14 shrink-0 break-keep text-xs text-ink-muted" title={labels[i]}>
-            {labels[i] ?? label.replace(/^목표\d: /, "")}
+          <span className="w-14 shrink-0 break-keep text-xs text-ink-muted" title={labels[j]}>
+            {labels[j] ?? label.replace(/^목표\d: /, "")}
           </span>
           <div className="h-2 flex-1 overflow-hidden rounded-full bg-surface-sunken">
             <div
@@ -140,7 +166,8 @@ function GoalBars({
             {formatPercent(values[i])}
           </span>
         </div>
-      ))}
+        );
+      })}
     </div>
   );
 }
@@ -177,12 +204,14 @@ function StatCard({
 }
 
 function HeroCard({
+  areaKeys = SHORT_LABEL_AREA_KEYS,
   areaLabels,
   currentMonth,
   rows,
   totalRate,
   year,
 }: {
+  areaKeys?: readonly ShortAreaKey[];
   areaLabels?: readonly string[];
   currentMonth: number | null;
   rows: MoksilgiPersonalSummaryRow[];
@@ -230,7 +259,7 @@ function HeroCard({
       {current ? (
         <div className="mt-4 border-t border-line-soft pt-4">
           <p className="mb-2 text-xs font-medium text-ink-muted">목표별 현재 달성률</p>
-          <GoalBars labels={areaLabels} row={current} />
+          <GoalBars areaKeys={areaKeys} labels={areaLabels} row={current} />
         </div>
       ) : null}
     </section>
@@ -238,9 +267,11 @@ function HeroCard({
 }
 
 function SummaryRow({
+  areaKeys = SHORT_LABEL_AREA_KEYS,
   isCurrentMonth,
   row,
 }: {
+  areaKeys?: readonly ShortAreaKey[];
   isCurrentMonth: boolean;
   row: MoksilgiPersonalSummaryRow;
 }) {
@@ -252,10 +283,11 @@ function SummaryRow({
         <th className="whitespace-nowrap px-3 py-2 text-left font-medium text-ink-strong">
           {row.monthLabel}
         </th>
-        <td className="px-3 py-2 text-right tabular-nums text-ink-strong">{formatPercent(row.spiritual_rate)}</td>
-        <td className="px-3 py-2 text-right tabular-nums text-ink-strong">{formatPercent(row.intellectual_rate)}</td>
-        <td className="px-3 py-2 text-right tabular-nums text-ink-strong">{formatPercent(row.physical_rate)}</td>
-        <td className="px-3 py-2 text-right tabular-nums text-ink-strong">{formatPercent(row.social_rate)}</td>
+        {areaKeys.map((key) => (
+          <td className="px-3 py-2 text-right tabular-nums text-ink-strong" key={key}>
+            {formatPercent(row[SHORT_AREA_RATE_FIELD[key]])}
+          </td>
+        ))}
         <td className="px-3 py-2 text-right font-semibold tabular-nums text-brand-600">{formatPercent(row.overallRate)}</td>
         <td className="px-3 py-2 text-right tabular-nums text-ink-strong">{formatPercent(row.currentRate)}</td>
       </tr>
@@ -278,10 +310,11 @@ function SummaryRow({
           </span>
         ) : null}
       </th>
-      <td className="px-3 py-2 text-right tabular-nums text-ink-base">{formatPercent(row.spiritual_rate)}</td>
-      <td className="px-3 py-2 text-right tabular-nums text-ink-base">{formatPercent(row.intellectual_rate)}</td>
-      <td className="px-3 py-2 text-right tabular-nums text-ink-base">{formatPercent(row.physical_rate)}</td>
-      <td className="px-3 py-2 text-right tabular-nums text-ink-base">{formatPercent(row.social_rate)}</td>
+      {areaKeys.map((key) => (
+        <td className="px-3 py-2 text-right tabular-nums text-ink-base" key={key}>
+          {formatPercent(row[SHORT_AREA_RATE_FIELD[key]])}
+        </td>
+      ))}
       <td className="px-3 py-2 text-right font-medium tabular-nums text-ink-strong">{formatPercent(row.overallRate)}</td>
       <td className="px-3 py-2 text-right tabular-nums text-ink-base">{formatPercent(row.currentRate)}</td>
     </tr>
@@ -289,12 +322,14 @@ function SummaryRow({
 }
 
 function AchievementTable({
+  areaKeys = SHORT_LABEL_AREA_KEYS,
   areaLabels,
   cumulativeRow,
   currentMonth,
   durationMonths,
   rows,
 }: {
+  areaKeys?: readonly ShortAreaKey[];
   areaLabels?: readonly string[];
   cumulativeRow: MoksilgiPersonalSummaryRow;
   currentMonth: number | null;
@@ -327,12 +362,13 @@ function AchievementTable({
           <tbody>
             {rows.map((row) => (
               <SummaryRow
+                areaKeys={areaKeys}
                 isCurrentMonth={row.month === currentMonth}
                 key={row.month}
                 row={row}
               />
             ))}
-            <SummaryRow isCurrentMonth={false} row={cumulativeRow} />
+            <SummaryRow areaKeys={areaKeys} isCurrentMonth={false} row={cumulativeRow} />
           </tbody>
         </table>
       </div>
@@ -374,6 +410,7 @@ function rowPaceRate(row: MoksilgiPeriodSummaryRow, totalMonths: number) {
 }
 
 function PeriodHeroCard({
+  areaKeys = SHORT_LABEL_AREA_KEYS,
   areaLabels,
   currentRow,
   elapsedMonths,
@@ -383,6 +420,7 @@ function PeriodHeroCard({
   totalMonths,
   totalRate,
 }: {
+  areaKeys?: readonly ShortAreaKey[];
   areaLabels?: readonly string[];
   currentRow: MoksilgiPeriodSummaryRow | null;
   elapsedMonths: number;
@@ -419,7 +457,7 @@ function PeriodHeroCard({
       {currentRow ? (
         <div className="mt-4 border-t border-line-soft pt-4">
           <p className="mb-2 text-xs font-medium text-ink-muted">이번 달 목표별 성취률</p>
-          <GoalBars labels={areaLabels} row={currentRow} />
+          <GoalBars areaKeys={areaKeys} labels={areaLabels} row={currentRow} />
         </div>
       ) : null}
     </section>
@@ -427,6 +465,7 @@ function PeriodHeroCard({
 }
 
 function PeriodAchievementTable({
+  areaKeys = SHORT_LABEL_AREA_KEYS,
   areaLabels,
   cumulativeAreaRates,
   cumulativeOverall,
@@ -436,6 +475,7 @@ function PeriodAchievementTable({
   paceRate,
   rows,
 }: {
+  areaKeys?: readonly ShortAreaKey[];
   areaLabels?: readonly string[];
   cumulativeAreaRates: MoksilgiPeriodAreaRates;
   cumulativeOverall: number;
@@ -466,7 +506,7 @@ function PeriodAchievementTable({
                   {label}
                 </th>
               ))}
-              <th className="px-3 py-2 text-right font-medium">1~4 종합</th>
+              <th className="px-3 py-2 text-right font-medium">종합</th>
               <th className="px-3 py-2 text-right font-medium">평균</th>
               <th className="px-3 py-2 text-right font-medium">누적</th>
               <th className="px-3 py-2 text-right font-medium">진도 대비</th>
@@ -496,10 +536,11 @@ function PeriodAchievementTable({
                       </span>
                     ) : null}
                   </th>
-                  <td className="px-3 py-2 text-right tabular-nums">{formatPercent(row.spiritual_rate)}</td>
-                  <td className="px-3 py-2 text-right tabular-nums">{formatPercent(row.intellectual_rate)}</td>
-                  <td className="px-3 py-2 text-right tabular-nums">{formatPercent(row.physical_rate)}</td>
-                  <td className="px-3 py-2 text-right tabular-nums">{formatPercent(row.social_rate)}</td>
+                  {areaKeys.map((key) => (
+                    <td className="px-3 py-2 text-right tabular-nums" key={key}>
+                      {formatPercent(row[SHORT_AREA_RATE_FIELD[key]])}
+                    </td>
+                  ))}
                   <td className="px-3 py-2 text-right tabular-nums">{formatPercent(row.totalRate)}</td>
                   <td className="px-3 py-2 text-right font-medium tabular-nums text-ink-strong">{formatPercent(row.overallRate)}</td>
                   <td className="px-3 py-2 text-right tabular-nums">{formatPercent(row.cumulativeRate)}</td>
@@ -509,10 +550,11 @@ function PeriodAchievementTable({
             })}
             <tr className="border-t border-line-base font-medium">
               <th className="whitespace-nowrap px-3 py-2 text-left font-medium text-ink-strong">누적</th>
-              <td className="px-3 py-2 text-right tabular-nums text-ink-strong">{formatPercent(cumulativeAreaRates.spiritual_rate)}</td>
-              <td className="px-3 py-2 text-right tabular-nums text-ink-strong">{formatPercent(cumulativeAreaRates.intellectual_rate)}</td>
-              <td className="px-3 py-2 text-right tabular-nums text-ink-strong">{formatPercent(cumulativeAreaRates.physical_rate)}</td>
-              <td className="px-3 py-2 text-right tabular-nums text-ink-strong">{formatPercent(cumulativeAreaRates.social_rate)}</td>
+              {areaKeys.map((key) => (
+                <td className="px-3 py-2 text-right tabular-nums text-ink-strong" key={key}>
+                  {formatPercent(cumulativeAreaRates[SHORT_AREA_RATE_FIELD[key]])}
+                </td>
+              ))}
               <td className="px-3 py-2 text-right tabular-nums text-ink-strong">{formatPercent(cumulativeTotalRate)}</td>
               <td className="px-3 py-2 text-right font-semibold tabular-nums text-brand-600">{formatPercent(cumulativeOverall)}</td>
               <td className="px-3 py-2 text-right tabular-nums text-ink-strong">{formatPercent(cumulativeOverall)}</td>
@@ -522,7 +564,7 @@ function PeriodAchievementTable({
         </table>
       </div>
       <p className="border-t border-line-soft px-4 py-2.5 text-xs leading-5 text-ink-faint">
-        * 영역별: 세부 목표별 (실적 ÷ 기간 목표)의 평균 · 1~4 종합: 영역 달성률의 합 · 평균:
+        * 영역별: 세부 목표별 (실적 ÷ 기간 목표)의 평균 · 종합: 영역 달성률의 합 · 평균:
         종합 ÷ 목표가 있는 영역 수 · 누적: 기간 시작월부터 그 달까지 평균의 합 · 진도 대비:
         누적 ÷ 경과율(총 {totalMonths}개월 중 지난 개월 비율) — 100%면 계획한 속도입니다.
       </p>
@@ -628,7 +670,8 @@ export default async function MoksilgiSummaryPage({
       plan,
       rows,
     } = periodResult.data;
-    const periodAreaLabels = shortAreaLabels(periodResult.data.areaLabels);
+    const periodAreaKeys = visibleShortAreaKeys(periodResult.data.visibleAreaKeys);
+    const periodAreaLabels = shortAreaLabels(periodResult.data.areaLabels, periodAreaKeys);
     const totalMonths = periodMonths.length;
     const elapsedMonths = calculateMoksilgiElapsedMonths(periodMonths, today);
     const elapsedRate = calculateMoksilgiElapsedRate(elapsedMonths, totalMonths);
@@ -706,6 +749,7 @@ export default async function MoksilgiSummaryPage({
             ) : null}
 
             <PeriodHeroCard
+              areaKeys={periodAreaKeys}
               areaLabels={periodAreaLabels}
               currentRow={currentRow}
               elapsedMonths={elapsedMonths}
@@ -717,6 +761,7 @@ export default async function MoksilgiSummaryPage({
             />
 
             <PeriodAchievementTable
+              areaKeys={periodAreaKeys}
               areaLabels={periodAreaLabels}
               cumulativeAreaRates={cumulativeAreaRates}
               cumulativeOverall={cumulativeOverall}
@@ -847,7 +892,11 @@ export default async function MoksilgiSummaryPage({
             ) : null}
 
             <HeroCard
-              areaLabels={shortAreaLabels(result.data.areaLabels)}
+              areaKeys={visibleShortAreaKeys(result.data.visibleAreaKeys)}
+              areaLabels={shortAreaLabels(
+                result.data.areaLabels,
+                visibleShortAreaKeys(result.data.visibleAreaKeys),
+              )}
               currentMonth={currentMonthForYear}
               rows={result.data.rows}
               totalRate={result.data.cumulativeRow.overallRate}
@@ -855,7 +904,11 @@ export default async function MoksilgiSummaryPage({
             />
 
             <AchievementTable
-              areaLabels={shortAreaLabels(result.data.areaLabels)}
+              areaKeys={visibleShortAreaKeys(result.data.visibleAreaKeys)}
+              areaLabels={shortAreaLabels(
+                result.data.areaLabels,
+                visibleShortAreaKeys(result.data.visibleAreaKeys),
+              )}
               cumulativeRow={result.data.cumulativeRow}
               currentMonth={currentMonthForYear}
               durationMonths={result.data.durationMonths}
