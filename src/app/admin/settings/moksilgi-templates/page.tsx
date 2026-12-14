@@ -119,7 +119,7 @@ function TemplateFields({ template }: { template: MoksilgiAreaTemplate | null })
         <p className="text-sm font-medium text-ink-base">
           영역 이름{" "}
           <span className="font-normal text-ink-muted">
-            (최대 {MOKSILGI_AREA_TEMPLATE_MAX_AREAS}개, 비워 둔 칸은 기본 이름이 그대로 남습니다)
+            (최대 {MOKSILGI_AREA_TEMPLATE_MAX_AREAS}개, 목표 1부터 빈칸 없이 적어 주세요. 쓰지 않는 칸은 비워 두면 됩니다)
           </span>
         </p>
         {DEFAULT_AREA_SLOT_LABELS.map((slotLabel, index) => {
@@ -209,7 +209,8 @@ export default async function AdminMoksilgiTemplatesPage({
 
       <div className="mb-6 rounded-control border border-line-base bg-surface-sunken px-4 py-3 text-sm leading-6 text-ink-muted">
         코치이가 목실기 작성 화면의 &quot;영역 양식으로 한 번에 바꾸기&quot;에서 양식을 고르면 목표
-        1~4 칸의 이름이 양식대로 바뀌고, 양식에 없는 칸은 기본 이름으로 돌아갑니다. 양식을 나중에
+        1~4 칸의 이름이 양식대로 바뀝니다. 양식에 없는 칸은 세부 목표가 없으면 숨겨지고(사용 안 함),
+        세부 목표가 있으면 기록을 지키기 위해 기본 이름으로 남습니다. 양식을 나중에
         고쳐도 이미 적용한 코치이의 이름은 바뀌지 않습니다. &quot;코치이에게 보이기&quot;를 켠 양식만
         선택 목록에 나옵니다.
       </div>
