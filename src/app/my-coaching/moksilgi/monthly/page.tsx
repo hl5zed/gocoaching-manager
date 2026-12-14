@@ -299,6 +299,11 @@ function Summary({
     { key: "physical", labelKey: "myCoaching.moksilgi.goal.physical.title", fallback: "목표 3: 육체적 성장" },
     { key: "social", labelKey: "myCoaching.moksilgi.goal.social.title", fallback: "목표 4: 사회적 성장" },
   ];
+  // "사용 안 함"으로 숨긴 영역은 표에서 뺀다(숨긴 영역은 areas에 들어오지 않는다).
+  const visibleCols =
+    areas.length > 0
+      ? headerCols.filter((col) => areas.some((area) => area.area_key === col.key))
+      : headerCols;
   // 사용자가 영역 이름을 직접 정했으면 표 머리글에도 그 이름을 보인다.
   const customAreaTitle = (key: MoksilgiAreaKey) => {
     const area = areas.find((item) => item.area_key === key);
@@ -318,7 +323,7 @@ function Summary({
                 <th className="px-3 py-2 font-medium">
                   <I18nText k="myCoaching.moksilgi.monthly.month" fallback="월" />
                 </th>
-                {headerCols.map((col) => (
+                {visibleCols.map((col) => (
                   <th className="px-3 py-2 font-medium" key={col.key}>
                     <span className="inline-flex items-center gap-1.5">
                       <span
@@ -332,7 +337,7 @@ function Summary({
                   </th>
                 ))}
                 <th className="px-3 py-2 font-medium">
-                  1~4 <I18nText k="myCoaching.moksilgi.monthly.total" fallback="종합" />
+                  <I18nText k="myCoaching.moksilgi.monthly.total" fallback="종합" />
                 </th>
                 <th className="px-3 py-2 font-medium">
                   <I18nText k="coach.moksilgi.average" fallback="평균" />
@@ -361,10 +366,11 @@ function Summary({
                         </Badge>
                       ) : null}
                     </th>
-                    <td className="px-3 py-2 text-center">{formatPercent(summaryValue(summary, "spiritual_rate"))}</td>
-                    <td className="px-3 py-2 text-center">{formatPercent(summaryValue(summary, "intellectual_rate"))}</td>
-                    <td className="px-3 py-2 text-center">{formatPercent(summaryValue(summary, "physical_rate"))}</td>
-                    <td className="px-3 py-2 text-center">{formatPercent(summaryValue(summary, "social_rate"))}</td>
+                    {visibleCols.map((col) => (
+                      <td className="px-3 py-2 text-center" key={col.key}>
+                        {formatPercent(summaryValue(summary, AREA_RATE_KEY[col.key]))}
+                      </td>
+                    ))}
                     <td className="px-3 py-2 text-center">{formatPercent(summaryValue(summary, "total_rate"))}</td>
                     <td className="px-3 py-2 text-center">{formatPercent(summaryValue(summary, "average_rate"))}</td>
                   </tr>
@@ -374,10 +380,11 @@ function Summary({
                 <th className="whitespace-nowrap px-3 py-2 text-center font-semibold">
                   <I18nText k="myCoaching.moksilgi.monthly.cumulative" fallback="누적" />
                 </th>
-                <td className="px-3 py-2 text-center">{formatPercent(cumulative.spiritual_rate)}</td>
-                <td className="px-3 py-2 text-center">{formatPercent(cumulative.intellectual_rate)}</td>
-                <td className="px-3 py-2 text-center">{formatPercent(cumulative.physical_rate)}</td>
-                <td className="px-3 py-2 text-center">{formatPercent(cumulative.social_rate)}</td>
+                {visibleCols.map((col) => (
+                  <td className="px-3 py-2 text-center" key={col.key}>
+                    {formatPercent(cumulative[AREA_RATE_KEY[col.key]])}
+                  </td>
+                ))}
                 <td className="px-3 py-2 text-center">{formatPercent(cumulative.total_rate)}</td>
                 <td className="px-3 py-2 text-center">{formatPercent(cumulativeAverageRate)}</td>
               </tr>

@@ -254,6 +254,20 @@ export default async function MyCoachingMonthlyReportPage({
     areaRates: rates,
   });
 
+  // "사용 안 함"으로 숨긴 영역은 막대·가장 꾸준한/보완 필요 영역에서 뺀다.
+  // (숨긴 영역은 areaRows에 들어오지 않는다. 영역 정보가 없으면 4영역 모두 보인다.)
+  const allAreaKeys = Object.keys(rates) as Array<keyof typeof rates>;
+  const visibleAreaKeys = areaRows.length > 0
+    ? allAreaKeys.filter((key) => areaRows.some((area) => area.area_key === key))
+    : allAreaKeys;
+  const visibleRates = visibleAreaKeys.map((key) => [key, rates[key]] as const);
+  const sortedVisibleRates = [...visibleRates].sort((a, b) => b[1] - a[1]);
+  const bestAreaKey = sortedVisibleRates[0]?.[0] ?? monthlyView.bestAreaKey;
+  const weakestAreaKey = sortedVisibleRates.at(-1)?.[0] ?? monthlyView.weakestAreaKey;
+  // 월간 전체 실행률은 저장된 월 평균(세부 목표가 있는 영역만 평균)을 그대로 보인다.
+  // 다른 목실기 화면의 "평균"과 같은 값이다.
+  const overallRate = rateValue(summary?.average_rate);
+
   const feedbackResult = await getMyCoachingFeedback({ knownProfileId: profileId });
   const feedbackList = (feedbackResult.data ?? []).slice(0, 5);
 
@@ -286,7 +300,7 @@ export default async function MyCoachingMonthlyReportPage({
           <CardContent className="space-y-2 p-4">
             <p className="text-sm">
               월간 전체 실행률:{" "}
-              <span className="font-semibold">{monthlyView.overallRate}%</span>
+              <span className="font-semibold">{overallRate}%</span>
             </p>
             <p className="text-xs text-ink-muted">
               집계 최신 시각: {summary?.updated_at ? new Date(summary.updated_at).toLocaleString("ko-KR") : "-"}
@@ -296,10 +310,10 @@ export default async function MyCoachingMonthlyReportPage({
 
         <Card className="border-line-base bg-surface-card">
           <CardHeader className="border-line-soft px-4 py-3">
-            <CardTitle className="text-base">4영역별 실행률</CardTitle>
+            <CardTitle className="text-base">영역별 실행률</CardTitle>
           </CardHeader>
           <CardContent className="space-y-3 p-4">
-            {(Object.entries(rates) as Array<[keyof typeof rates, number]>).map(([key, rate]) => (
+            {visibleRates.map(([key, rate]) => (
               <ProgressBar
                 key={key}
                 label={areaLabel[key]}
@@ -340,11 +354,11 @@ export default async function MyCoachingMonthlyReportPage({
             </p>
             <p>
               가장 꾸준한 영역:{" "}
-              <span className="font-semibold">{areaLabel[monthlyView.bestAreaKey]}</span>
+              <span className="font-semibold">{areaLabel[bestAreaKey]}</span>
             </p>
             <p>
               보완 필요 영역:{" "}
-              <span className="font-semibold">{areaLabel[monthlyView.weakestAreaKey]}</span>
+              <span className="font-semibold">{areaLabel[weakestAreaKey]}</span>
             </p>
           </CardContent>
         </Card>

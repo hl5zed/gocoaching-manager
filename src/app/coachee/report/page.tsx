@@ -154,11 +154,29 @@ function goalsExist({
 const DEFAULT_TABLE_AREA_LABELS = ["영적 성장", "지적 성장", "육체적 성장", "사회적 성장"] as const;
 const TABLE_AREA_KEYS = ["spiritual", "intellectual", "physical", "social"] as const;
 
+type TableAreaKey = (typeof TABLE_AREA_KEYS)[number];
+const TABLE_AREA_RATE_FIELD = {
+  spiritual: "spiritual_rate",
+  intellectual: "intellectual_rate",
+  physical: "physical_rate",
+  social: "social_rate",
+} as const satisfies Record<TableAreaKey, string>;
+
+// 표에 보일 영역: "사용 안 함"으로 숨긴 영역은 뺀다(숨긴 영역은 areas에 들어오지 않는다).
+function visibleTableAreaKeys(areas: MoksilgiGoalArea[]): TableAreaKey[] {
+  if (areas.length === 0) {
+    return [...TABLE_AREA_KEYS];
+  }
+  return TABLE_AREA_KEYS.filter((key) => areas.some((area) => area.area_key === key));
+}
+
 // 표 머리글용 영역 이름: 사용자가 직접 정한 이름이 있으면 그 이름을 쓴다(표시 전용).
 function tableAreaLabels(areas: MoksilgiGoalArea[]): string[] {
-  return TABLE_AREA_KEYS.map((key, index) => {
+  return visibleTableAreaKeys(areas).map((key) => {
     const area = areas.find((item) => item.area_key === key);
-    return area && isCustomMoksilgiArea(area) ? area.area_title : DEFAULT_TABLE_AREA_LABELS[index];
+    return area && isCustomMoksilgiArea(area)
+      ? area.area_title
+      : DEFAULT_TABLE_AREA_LABELS[TABLE_AREA_KEYS.indexOf(key)];
   });
 }
 
@@ -418,6 +436,7 @@ function MoksilgiSection({
 }
 
 function SummaryTable({
+  areaKeys = TABLE_AREA_KEYS,
   areaLabels,
   cumulativeRow,
   durationMonths,
@@ -425,6 +444,7 @@ function SummaryTable({
   rows,
   year,
 }: {
+  areaKeys?: readonly TableAreaKey[];
   areaLabels?: readonly string[];
   cumulativeRow: MoksilgiPersonalSummaryRow;
   durationMonths: number;
@@ -459,19 +479,21 @@ function SummaryTable({
               {rows.map((row) => (
                 <tr className="border-b border-line-soft" key={row.month}>
                   <th className="px-3 py-2 font-medium">{row.monthLabel}</th>
-                  <td className="px-3 py-2">{formatPercent(row.spiritual_rate)}</td>
-                  <td className="px-3 py-2">{formatPercent(row.intellectual_rate)}</td>
-                  <td className="px-3 py-2">{formatPercent(row.physical_rate)}</td>
-                  <td className="px-3 py-2">{formatPercent(row.social_rate)}</td>
+                  {areaKeys.map((key) => (
+                    <td className="px-3 py-2" key={key}>
+                      {formatPercent(row[TABLE_AREA_RATE_FIELD[key]])}
+                    </td>
+                  ))}
                   <td className="px-3 py-2">{formatPercent(row.currentRate)}</td>
                 </tr>
               ))}
               <tr className="border-b border-line-base bg-surface-sunken font-semibold">
                 <th className="px-3 py-2">{cumulativeRow.monthLabel}</th>
-                <td className="px-3 py-2">{formatPercent(cumulativeRow.spiritual_rate)}</td>
-                <td className="px-3 py-2">{formatPercent(cumulativeRow.intellectual_rate)}</td>
-                <td className="px-3 py-2">{formatPercent(cumulativeRow.physical_rate)}</td>
-                <td className="px-3 py-2">{formatPercent(cumulativeRow.social_rate)}</td>
+                {areaKeys.map((key) => (
+                  <td className="px-3 py-2" key={key}>
+                    {formatPercent(cumulativeRow[TABLE_AREA_RATE_FIELD[key]])}
+                  </td>
+                ))}
                 <td className="px-3 py-2">{formatPercent(cumulativeRow.currentRate)}</td>
               </tr>
             </tbody>
@@ -497,6 +519,7 @@ function formatOptionalPercent(value: number | null | undefined) {
 
 /** 기획안 기간 기준 월간 진행 — 개인 성취표(/my-coaching/moksilgi/summary)와 같은 계산 */
 function PeriodSummaryTable({
+  areaKeys = TABLE_AREA_KEYS,
   areaLabels,
   cumulativeAreaRates,
   cumulativeOverall,
@@ -505,6 +528,7 @@ function PeriodSummaryTable({
   progress,
   rows,
 }: {
+  areaKeys?: readonly TableAreaKey[];
   areaLabels?: readonly string[];
   cumulativeAreaRates: MoksilgiPeriodAreaRates;
   cumulativeOverall: number;
@@ -535,7 +559,7 @@ function PeriodSummaryTable({
                     {label}
                   </th>
                 ))}
-                <th className="px-3 py-2">1~4 종합</th>
+                <th className="px-3 py-2">종합</th>
                 <th className="px-3 py-2">평균</th>
                 <th className="px-3 py-2">누적</th>
                 <th className="px-3 py-2">진도 대비</th>
@@ -545,10 +569,11 @@ function PeriodSummaryTable({
               {rows.map((row) => (
                 <tr className="border-b border-line-soft" key={row.key}>
                   <th className="px-3 py-2 font-medium">{row.label}</th>
-                  <td className="px-3 py-2">{formatPercent(row.spiritual_rate)}</td>
-                  <td className="px-3 py-2">{formatPercent(row.intellectual_rate)}</td>
-                  <td className="px-3 py-2">{formatPercent(row.physical_rate)}</td>
-                  <td className="px-3 py-2">{formatPercent(row.social_rate)}</td>
+                  {areaKeys.map((key) => (
+                    <td className="px-3 py-2" key={key}>
+                      {formatPercent(row[TABLE_AREA_RATE_FIELD[key]])}
+                    </td>
+                  ))}
                   <td className="px-3 py-2">{formatPercent(row.totalRate)}</td>
                   <td className="px-3 py-2">{formatPercent(row.overallRate)}</td>
                   <td className="px-3 py-2">{formatPercent(row.cumulativeRate)}</td>
@@ -559,10 +584,11 @@ function PeriodSummaryTable({
               ))}
               <tr className="border-b border-line-base bg-surface-sunken font-semibold">
                 <th className="px-3 py-2">누적</th>
-                <td className="px-3 py-2">{formatPercent(cumulativeAreaRates.spiritual_rate)}</td>
-                <td className="px-3 py-2">{formatPercent(cumulativeAreaRates.intellectual_rate)}</td>
-                <td className="px-3 py-2">{formatPercent(cumulativeAreaRates.physical_rate)}</td>
-                <td className="px-3 py-2">{formatPercent(cumulativeAreaRates.social_rate)}</td>
+                {areaKeys.map((key) => (
+                  <td className="px-3 py-2" key={key}>
+                    {formatPercent(cumulativeAreaRates[TABLE_AREA_RATE_FIELD[key]])}
+                  </td>
+                ))}
                 <td className="px-3 py-2">{formatPercent(cumulativeTotalRate)}</td>
                 <td className="px-3 py-2">{formatPercent(cumulativeOverall)}</td>
                 <td className="px-3 py-2">{formatPercent(cumulativeOverall)}</td>
@@ -828,6 +854,7 @@ export default async function CoacheeReportPage() {
 
         {periodSummary && periodProgress ? (
           <PeriodSummaryTable
+            areaKeys={visibleTableAreaKeys(areas)}
             areaLabels={tableAreaLabels(areas)}
             cumulativeAreaRates={periodSummary.cumulativeAreaRates}
             cumulativeOverall={periodSummary.cumulativeOverall}
@@ -838,6 +865,7 @@ export default async function CoacheeReportPage() {
           />
         ) : cumulativeRow ? (
           <SummaryTable
+            areaKeys={visibleTableAreaKeys(areas)}
             areaLabels={tableAreaLabels(areas)}
             cumulativeRow={cumulativeRow}
             durationMonths={summaryDurationMonths}
