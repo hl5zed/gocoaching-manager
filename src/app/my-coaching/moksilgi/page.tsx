@@ -920,12 +920,10 @@ export default async function MyMoksilgiPage({
               fileName={`moksilgi-my-record-${printYear}`}
               pageMargin="12mm 14mm"
               label={
-                (
-                  <I18nText
-                    k="myCoaching.moksilgi.printMyMoksilgi"
-                    fallback="내 목실기 출력"
-                  />
-                ) as unknown as string
+                <I18nText
+                  k="myCoaching.moksilgi.printMyMoksilgi"
+                  fallback="내 목실기 출력"
+                />
               }
             />
           </>
@@ -1721,12 +1719,10 @@ export default async function MyMoksilgiPage({
                     fileName={`moksilgi-my-record-${printYear}`}
                     pageMargin="12mm 14mm"
                     label={
-                      (
-                        <I18nText
-                          k="myCoaching.moksilgi.printMyMoksilgi"
-                          fallback="내 목실기 출력"
-                        />
-                      ) as unknown as string
+                      <I18nText
+                        k="myCoaching.moksilgi.printMyMoksilgi"
+                        fallback="내 목실기 출력"
+                      />
                     }
                   />
                 </div>

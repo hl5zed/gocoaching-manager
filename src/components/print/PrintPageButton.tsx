@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Button } from "@/components/ui/Button";
 import {
@@ -12,7 +12,8 @@ import {
 type PrintPageButtonProps = {
   className?: string;
   fileName?: string;
-  label?: string;
+  /** 버튼 글자. 문자열 또는 번역 컴포넌트(<I18nText />)를 넘길 수 있다. */
+  label?: ReactNode;
   /** `@page` 여백을 직접 지정한다(예: "10mm 20mm"). 없으면 printOptions.margin을 따른다. */
   pageMargin?: string;
   printOptions?: Partial<PrintOptions> | null;

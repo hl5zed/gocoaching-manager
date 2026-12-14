@@ -551,9 +551,7 @@ export default async function MoksilgiMonthlyPage({
               fileName={`moksilgi-monthly-record-${year}-${String(month).padStart(2, "0")}`}
               pageMargin="12mm 14mm"
               label={
-                (
-                  <I18nText k="myCoaching.moksilgi.monthly.print" fallback="월별 목실기 출력" />
-                ) as unknown as string
+                <I18nText k="myCoaching.moksilgi.monthly.print" fallback="월별 목실기 출력" />
               }
             />
           </>

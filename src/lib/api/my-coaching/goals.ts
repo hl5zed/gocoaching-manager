@@ -29,12 +29,6 @@ type ProfileIdRow = {
   id: string;
 };
 
-type PostgrestErrorLike = {
-  code?: string;
-  message?: string;
-  details?: string;
-};
-
 export type MyCoachingGoal = Pick<
   Tables<"goals">,
   | "id"
@@ -116,54 +110,11 @@ type NormalizedGoalInput = {
   dueDate: string | null;
 };
 
-type GoalIdRow = {
-  id: string;
-};
-
-type GoalsListChain = {
-  eq: (column: "profile_id", value: string) => {
-    is: (column: "deleted_at", value: null) => {
-      order: (
-        column: "updated_at",
-        options: { ascending: boolean },
-      ) => Promise<{
-        data: MyCoachingGoal[] | null;
-        error: PostgrestErrorLike | null;
-      }>;
-    };
-  };
-};
-
-type GoalsUpdateChain = {
-  eq: (column: "id" | "profile_id", value: string) => GoalsUpdateChain;
-  is: (column: "deleted_at", value: null) => {
-    select: (columns: "id") => {
-      maybeSingle: () => Promise<{
-        data: GoalIdRow | null;
-        error: PostgrestErrorLike | null;
-      }>;
-    };
-  };
-};
-
-type GoalsTable = {
-  select: (columns: typeof GOAL_SELECT_COLUMNS) => GoalsListChain;
-  update: (values: UpdateDto<"goals">) => GoalsUpdateChain;
-  insert: (values: InsertDto<"goals">) => {
-    select: (columns: "id") => {
-      single: () => Promise<{
-        data: GoalIdRow | null;
-        error: PostgrestErrorLike | null;
-      }>;
-    };
-  };
-};
-
 const GOAL_SELECT_COLUMNS =
   "id, profile_id, relationship_id, title, description, category, target_value, current_value, unit, status, priority, start_date, due_date, completed_at, created_at, updated_at";
 
-function createGoalsTable(supabase: ServiceSupabaseClient): GoalsTable {
-  return supabase.from("goals") as unknown as GoalsTable;
+function createGoalsTable(supabase: ServiceSupabaseClient) {
+  return supabase.from("goals");
 }
 
 function normalizeString(value: unknown) {
