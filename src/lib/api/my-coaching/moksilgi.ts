@@ -696,7 +696,9 @@ async function ensureDefaultAreas(
   }
 
   const { error: insertError } = await areaTable(serviceClient).insert(missingAreas);
-  if (insertError) {
+  // 23505(중복): 같은 화면이 동시에 열려 다른 요청이 먼저 기본 영역을 만든 경우다.
+  // (plan_id, area_key) 중복 방지 인덱스(0053)가 두 번째 생성을 막은 것이므로 오류로 보지 않고 다시 읽는다.
+  if (insertError && insertError.code !== "23505") {
     return { ok: false, areas: liveAreas, hiddenAreas };
   }
 
