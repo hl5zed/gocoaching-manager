@@ -27,6 +27,7 @@ import {
   saveMyMoksilgiAreaLabel,
   saveMyMoksilgiDetailGoal,
   saveMyMoksilgiPlan,
+  setMyMoksilgiAreaVisibility,
   MOKSILGI_VERSION_TYPE_LABELS,
   type MoksilgiCoreValue,
   type MoksilgiDetailGoal,
@@ -474,6 +475,22 @@ async function applyAreaTemplateAction(formData: FormData) {
   }
 
   redirect("/my-coaching/moksilgi?saved=area-template#section-strategy");
+}
+
+// 목표 영역을 "사용 안 함"으로 숨기거나 다시 보이게 한다. 성취율 계산 규칙은 그대로다.
+async function setAreaVisibilityAction(formData: FormData) {
+  "use server";
+
+  const mode = formString(formData, "mode");
+  const result = await setMyMoksilgiAreaVisibility(formData);
+
+  if (!result.ok) {
+    redirect("/my-coaching/moksilgi?error=area-visibility#section-strategy");
+  }
+
+  redirect(
+    `/my-coaching/moksilgi?saved=${mode === "show" ? "area-show" : "area-hide"}#section-strategy`,
+  );
 }
 
 async function deleteDetailGoalAction(formData: FormData) {
@@ -1072,6 +1089,40 @@ export default async function MyMoksilgiPage({
                       영역 양식을 적용하지 못했습니다. 잠시 후 다시 시도하세요.
                     </p>
                   ) : null}
+                  {saved === "area-hide" || saved === "area-show" ? (
+                    <p className="rounded-control border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-700">
+                      {saved === "area-hide"
+                        ? "목표 영역을 숨겼습니다. 성취율은 남은 영역만으로 계산됩니다."
+                        : "숨긴 목표 영역을 다시 보이게 했습니다."}
+                    </p>
+                  ) : null}
+                  {error === "area-visibility" ? (
+                    <p className="rounded-control border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
+                      목표 영역을 바꾸지 못했습니다. 세부 목표가 있는 영역은 숨길 수 없고, 영역은 하나 이상 남아 있어야 합니다.
+                    </p>
+                  ) : null}
+                  {result.data.plan && result.data.hiddenAreas.length > 0 ? (
+                    <div className="space-y-2 rounded-control border border-line-soft bg-surface-sunken p-3">
+                      <p className="text-sm font-medium text-ink-base">사용 안 하는 영역</p>
+                      {result.data.hiddenAreas.map((area) => (
+                        <form
+                          action={setAreaVisibilityAction}
+                          className="flex flex-wrap items-center justify-between gap-2"
+                          key={area.id}
+                        >
+                          <input name="plan_id" type="hidden" value={result.data.plan?.id ?? ""} />
+                          <input name="area_key" type="hidden" value={area.area_key} />
+                          <input name="mode" type="hidden" value="show" />
+                          <span className="text-sm text-ink-muted">
+                            목표 {area.sort_order}: {area.area_title}
+                          </span>
+                          <Button size="sm" type="submit" variant="secondary">
+                            다시 보이기
+                          </Button>
+                        </form>
+                      ))}
+                    </div>
+                  ) : null}
                   {result.data.plan && areaTemplates.length > 0 ? (
                     <details className="rounded-control border border-line-base bg-surface-app">
                       <summary className="cursor-pointer px-3 py-2.5 text-sm font-medium text-ink-base">
@@ -1116,8 +1167,9 @@ export default async function MyMoksilgiPage({
                           ))}
                         </fieldset>
                         <p className="text-xs leading-5 text-ink-muted">
-                          목표 영역 이름과 설명만 바뀝니다. 이미 적은 세부 목표와 기록은 그대로 남고,
-                          양식에 없는 칸은 기본 이름(영적/지적/육체적/사회적)으로 돌아갑니다.
+                          목표 영역 이름과 설명만 바뀝니다. 이미 적은 세부 목표와 기록은 그대로 남습니다.
+                          양식에 없는 칸은 세부 목표가 없으면 숨겨지고(사용 안 함), 세부 목표가 있으면
+                          기본 이름(영적/지적/육체적/사회적)으로 남습니다.
                         </p>
                         <div className="flex justify-end">
                           <ConfirmSubmitButton
@@ -1237,6 +1289,26 @@ export default async function MyMoksilgiPage({
                             </div>
                           </form>
                         </details>
+                        {detailGoals.length === 0 && result.data.areas.length > 1 ? (
+                          <form
+                            action={setAreaVisibilityAction}
+                            className="flex flex-wrap items-center justify-between gap-2 rounded-card border border-dashed border-line-base px-4 py-3"
+                          >
+                            <input name="plan_id" type="hidden" value={plan.id} />
+                            <input name="area_key" type="hidden" value={area.area_key} />
+                            <input name="mode" type="hidden" value="hide" />
+                            <p className="min-w-0 flex-1 text-xs leading-5 text-ink-muted">
+                              이 영역을 쓰지 않는다면 숨길 수 있습니다. 숨긴 영역은 성취율 계산에서 빠지고, 위
+                              &quot;사용 안 하는 영역&quot;에서 언제든 다시 보이게 할 수 있습니다.
+                            </p>
+                            <ConfirmSubmitButton
+                              confirmDescription="이 목표 영역이 작성 화면에서 사라집니다. 세부 목표가 없는 영역이라 기록은 바뀌지 않습니다."
+                              confirmTitle="이 영역을 사용 안 함으로 바꿀까요?"
+                            >
+                              이 영역 사용 안 함
+                            </ConfirmSubmitButton>
+                          </form>
+                        ) : null}
                         {isOpenArea && (saved === "detail" || saved === "detail-delete") ? (
                           <p className="rounded-control border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-700">
                             {saved === "detail"

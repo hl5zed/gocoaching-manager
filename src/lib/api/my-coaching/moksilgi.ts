@@ -21,6 +21,9 @@ const PLAN_SELECT =
   "id, profile_id, title, subtitle, period_start, period_end, written_at, author_name, region_name, team_name, regional_leader_name, coach_name, role_label, generation_label, mission_statement, mission_bible_verse, mission_description, vision_year, vision_statement, vision_metrics, vision_target, vision_description, core_values_json, main_goal, main_goal_description, version_number, version_type, status, created_at, updated_at";
 const AREA_SELECT =
   "id, plan_id, area_key, area_title, area_subtitle, sort_order";
+// 숨긴(사용 안 함) 영역까지 함께 읽을 때 쓴다. deleted_at이 있으면 숨긴 영역이다.
+const AREA_STATE_SELECT =
+  "id, plan_id, area_key, area_title, area_subtitle, sort_order, deleted_at, updated_at";
 const DETAIL_GOAL_SELECT =
   "id, plan_id, area_id, title, description, annual_target, monthly_target, unit, measurement_type, strategies_json, sort_order, created_at, updated_at";
 
@@ -129,6 +132,9 @@ export type MoksilgiGoalArea = Pick<
   "id" | "plan_id" | "area_key" | "area_title" | "area_subtitle" | "sort_order"
 >;
 
+type MoksilgiGoalAreaState = MoksilgiGoalArea &
+  Pick<Tables<"moksilgi_goal_areas">, "deleted_at" | "updated_at">;
+
 export type MoksilgiDetailGoal = Pick<
   Tables<"moksilgi_detail_goals">,
   | "id"
@@ -152,6 +158,8 @@ export type GetMyMoksilgiResult =
       data: {
         plan: MoksilgiPlan | null;
         areas: MoksilgiGoalArea[];
+        /** 코치이가 "사용 안 함"으로 숨긴 영역. 작성 화면에서 다시 보이게 할 때 쓴다. */
+        hiddenAreas: MoksilgiGoalArea[];
         detailGoals: MoksilgiDetailGoal[];
         defaultCoreValues: MoksilgiCoreValue[];
       };
@@ -313,6 +321,70 @@ function areaTable(client: ServiceSupabaseClient) {
   return client.from("moksilgi_goal_areas") as unknown as AreaTable;
 }
 
+// 숨긴 영역(deleted_at 있음)까지 함께 읽고, 숨김/다시 보이기를 저장할 때 쓰는 좁은 타입.
+type AreaStateTable = {
+  select: (columns: typeof AREA_STATE_SELECT) => {
+    eq: (column: "plan_id", value: string) => {
+      order: (
+        column: "sort_order",
+        options: { ascending: boolean },
+      ) => Promise<{
+        data: MoksilgiGoalAreaState[] | null;
+        error: PostgrestErrorLike | null;
+      }>;
+    };
+  };
+  update: (values: UpdateDto<"moksilgi_goal_areas">) => {
+    eq: (column: "id", value: string) => {
+      eq: (column: "plan_id", value: string) => {
+        select: (columns: "id") => {
+          maybeSingle: () => Promise<{
+            data: IdRow | null;
+            error: PostgrestErrorLike | null;
+          }>;
+        };
+      };
+    };
+  };
+};
+
+function areaStateTable(client: ServiceSupabaseClient) {
+  return client.from("moksilgi_goal_areas") as unknown as AreaStateTable;
+}
+
+type AreaSlot = {
+  areaKey: MoksilgiAreaKey;
+  /** 지금 보이는 영역. 없으면 숨긴 상태다. */
+  live: MoksilgiGoalAreaState | null;
+  /** 숨긴 영역 중 가장 최근 것. 다시 보이게 할 때 이 행을 되살린다. */
+  hidden: MoksilgiGoalAreaState | null;
+};
+
+// 기본 4칸(영적/지적/육체적/사회적) 순서대로 보이는 행과 숨긴 행을 정리한다.
+function toAreaSlots(rows: MoksilgiGoalAreaState[]): AreaSlot[] {
+  return DEFAULT_AREAS.map((defaults) => {
+    const sameKey = rows.filter((row) => row.area_key === defaults.area_key);
+    const live = sameKey.find((row) => row.deleted_at === null) ?? null;
+    const hidden =
+      sameKey
+        .filter((row) => row.deleted_at !== null)
+        .sort((a, b) => (b.updated_at ?? "").localeCompare(a.updated_at ?? ""))[0] ?? null;
+
+    return { areaKey: defaults.area_key, live, hidden };
+  });
+}
+
+function toPublicArea(row: MoksilgiGoalAreaState): MoksilgiGoalArea {
+  return {
+    id: row.id,
+    plan_id: row.plan_id,
+    area_key: row.area_key,
+    area_title: row.area_title,
+    area_subtitle: row.area_subtitle,
+    sort_order: row.sort_order,
+  };
+}
+
 function detailGoalTable(client: ServiceSupabaseClient) {
   return client.from("moksilgi_detail_goals") as unknown as DetailGoalTable;
 }
@@ -466,40 +538,47 @@ async function getOwnedPlan(
 async function ensureDefaultAreas(
   serviceClient: ServiceSupabaseClient,
   planId: string,
-): Promise<{ ok: boolean; areas: MoksilgiGoalArea[] }> {
-  const { data: existingAreas, error } = await areaTable(serviceClient)
-    .select(AREA_SELECT)
+): Promise<{ ok: boolean; areas: MoksilgiGoalArea[]; hiddenAreas: MoksilgiGoalArea[] }> {
+  // 숨긴 영역(deleted_at 있음)도 함께 읽는다. 숨긴 칸은 "빠진 칸"이 아니므로 다시 만들지 않는다.
+  const { data: rows, error } = await areaStateTable(serviceClient)
+    .select(AREA_STATE_SELECT)
     .eq("plan_id", planId)
-    .is("deleted_at", null)
     .order("sort_order", { ascending: true });
 
   if (error) {
-    return { ok: false, areas: [] };
+    return { ok: false, areas: [], hiddenAreas: [] };
   }
 
-  const areas = existingAreas ?? [];
-  const existingKeys = new Set(areas.map((area) => area.area_key));
+  const allRows = rows ?? [];
+  const liveAreas = allRows.filter((row) => row.deleted_at === null).map(toPublicArea);
+  const slots = toAreaSlots(allRows);
+  const hiddenAreas = slots.flatMap((slot) =>
+    slot.live === null && slot.hidden ? [toPublicArea(slot.hidden)] : [],
+  );
+  const missingKeys = new Set(
+    slots.filter((slot) => slot.live === null && slot.hidden === null).map((slot) => slot.areaKey),
+  );
   const now = new Date().toISOString();
-  const missingAreas = DEFAULT_AREAS.filter(
-    (area) => !existingKeys.has(area.area_key),
-  ).map((area) => ({
-    plan_id: planId,
-    area_key: area.area_key,
-    area_title: area.area_title,
-    area_subtitle: area.area_subtitle,
-    sort_order: area.sort_order,
-    created_at: now,
-    updated_at: now,
-    deleted_at: null,
-  }));
+  const missingAreas = DEFAULT_AREAS.filter((area) => missingKeys.has(area.area_key)).map(
+    (area) => ({
+      plan_id: planId,
+      area_key: area.area_key,
+      area_title: area.area_title,
+      area_subtitle: area.area_subtitle,
+      sort_order: area.sort_order,
+      created_at: now,
+      updated_at: now,
+      deleted_at: null,
+    }),
+  );
 
   if (missingAreas.length === 0) {
-    return { ok: true, areas };
+    return { ok: true, areas: liveAreas, hiddenAreas };
   }
 
   const { error: insertError } = await areaTable(serviceClient).insert(missingAreas);
   if (insertError) {
-    return { ok: false, areas };
+    return { ok: false, areas: liveAreas, hiddenAreas };
   }
 
   // INSERT 후 최신 목록 재조회
@@ -509,7 +588,7 @@ async function ensureDefaultAreas(
     .is("deleted_at", null)
     .order("sort_order", { ascending: true });
 
-  return { ok: true, areas: updatedAreas ?? areas };
+  return { ok: true, areas: updatedAreas ?? liveAreas, hiddenAreas };
 }
 
 async function createCurrentPlanVersionSnapshot({
@@ -683,6 +762,7 @@ export async function getMyMoksilgi(knownProfileId?: string): Promise<GetMyMoksi
       data: {
         plan: null,
         areas: [],
+        hiddenAreas: [],
         detailGoals: [],
         defaultCoreValues: DEFAULT_CORE_VALUES,
       },
@@ -728,6 +808,7 @@ export async function getMyMoksilgi(knownProfileId?: string): Promise<GetMyMoksi
     data: {
       plan,
       areas: visibleAreas,
+      hiddenAreas: areasResult.hiddenAreas,
       detailGoals: (detailGoalsResult.data ?? []).filter((goal) =>
         visibleAreaIds.has(goal.area_id),
       ),
@@ -1287,7 +1368,8 @@ export async function getActiveMoksilgiAreaTemplateOptions(): Promise<MoksilgiAr
 
 /**
  * 영역 양식을 적용한다: 양식의 n번째 영역 이름·설명이 목표 n번 칸에 들어간다.
- * 양식에 없는 칸은 기본 이름(영적/지적/육체적/사회적)으로 되돌린다.
+ * 양식에 없는 칸은 세부 목표가 없으면 숨기고(사용 안 함), 있으면 기본 이름으로 남긴다.
+ * 양식에 있는 칸이 숨겨져 있었다면 다시 보이게 한다.
  * 세부 목표·기록·area_key·성취율 계산은 바뀌지 않는다.
  */
 export async function applyMyMoksilgiAreaTemplate(
@@ -1323,42 +1405,61 @@ export async function applyMyMoksilgiAreaTemplate(
     };
   }
 
-  const { data: areas, error: areasError } = await areaTable(context.serviceClient)
-    .select(AREA_SELECT)
-    .eq("plan_id", plan.id)
-    .is("deleted_at", null)
-    .order("sort_order", { ascending: true });
+  const loaded = await loadAreaSlotsWithGoals(context.serviceClient, plan.id);
 
-  if (areasError) {
+  if (!loaded.ok) {
     return {
       ok: false,
       error: { code: "MOKSILGI_QUERY_FAILED", message: "목표 영역을 불러올 수 없습니다." },
     };
   }
 
-  const visibleAreas = (areas ?? []).filter((area) => !HIDDEN_AREA_KEYS.has(area.area_key));
   const now = new Date().toISOString();
   let changedCount = 0;
 
-  for (const [index, area] of visibleAreas.entries()) {
-    const defaults = DEFAULT_AREAS.find((item) => item.area_key === area.area_key);
-    if (!defaults) {
+  for (const [index, slot] of loaded.slots.entries()) {
+    const defaults = DEFAULT_AREAS[index];
+    const current = slot.live ?? slot.hidden;
+    if (!defaults || !current) {
       continue;
     }
 
     const templateArea = template.areas[index];
-    const nextTitle = templateArea ? templateArea.title : defaults.area_title;
-    const nextSubtitle = templateArea ? templateArea.subtitle : defaults.area_subtitle;
+    let nextTitle = defaults.area_title;
+    let nextSubtitle: string | null = defaults.area_subtitle;
+    let nextDeletedAt: string | null = null;
 
-    if (area.area_title === nextTitle && (area.area_subtitle ?? null) === nextSubtitle) {
+    if (templateArea) {
+      // 양식에 있는 칸: 이름을 바꾸고, 숨겨져 있었다면 다시 보이게 한다.
+      nextTitle = templateArea.title;
+      nextSubtitle = templateArea.subtitle;
+    } else if (!slot.live) {
+      // 양식에 없고 이미 숨긴 칸은 그대로 둔다.
+      continue;
+    } else if (!loaded.usedAreaIds.has(slot.live.id)) {
+      // 양식에 없고 세부 목표도 없는 칸은 숨긴다(사용 안 함).
+      nextDeletedAt = now;
+    }
+    // 양식에 없지만 세부 목표가 있는 칸은 기록을 지키기 위해 기본 이름으로 남겨 둔다.
+
+    const unchanged =
+      current.area_title === nextTitle &&
+      (current.area_subtitle ?? null) === nextSubtitle &&
+      (current.deleted_at === null) === (nextDeletedAt === null);
+
+    if (unchanged) {
       continue;
     }
 
-    const { data: updatedArea, error } = await areaTable(context.serviceClient)
-      .update({ area_title: nextTitle, area_subtitle: nextSubtitle, updated_at: now })
-      .eq("id", area.id)
+    const { data: updatedArea, error } = await areaStateTable(context.serviceClient)
+      .update({
+        area_title: nextTitle,
+        area_subtitle: nextSubtitle,
+        deleted_at: nextDeletedAt,
+        updated_at: now,
+      })
+      .eq("id", current.id)
       .eq("plan_id", plan.id)
-      .is("deleted_at", null)
       .select("id")
       .maybeSingle();
 
@@ -1381,6 +1482,137 @@ export async function applyMyMoksilgiAreaTemplate(
     });
   }
 
+  return { ok: true, planId: plan.id };
+}
+
+// 영역 칸(숨긴 것 포함)과 세부 목표가 있는 영역 id를 함께 읽는다.
+async function loadAreaSlotsWithGoals(
+  serviceClient: ServiceSupabaseClient,
+  planId: string,
+): Promise<{ ok: true; slots: AreaSlot[]; usedAreaIds: Set<string> } | { ok: false }> {
+  const [areasResult, goalsResult] = await Promise.all([
+    areaStateTable(serviceClient)
+      .select(AREA_STATE_SELECT)
+      .eq("plan_id", planId)
+      .order("sort_order", { ascending: true }),
+    detailGoalTable(serviceClient)
+      .select(DETAIL_GOAL_SELECT)
+      .eq("plan_id", planId)
+      .is("deleted_at", null)
+      .order("sort_order", { ascending: true }),
+  ]);
+
+  if (areasResult.error || goalsResult.error) {
+    return { ok: false };
+  }
+
+  return {
+    ok: true,
+    slots: toAreaSlots(areasResult.data ?? []),
+    usedAreaIds: new Set((goalsResult.data ?? []).map((goal) => goal.area_id)),
+  };
+}
+
+/**
+ * 목표 영역을 "사용 안 함"으로 숨기거나 다시 보이게 한다.
+ * 숨기기는 deleted_at만 채우므로 area_key·성취율 계산 규칙은 바뀌지 않는다.
+ * 세부 목표가 있는 영역은 숨길 수 없고, 보이는 영역은 하나 이상 남아야 한다.
+ */
+export async function setMyMoksilgiAreaVisibility(
+  formData: FormData,
+): Promise<SaveMoksilgiResult> {
+  const context = await getCurrentProfileContext();
+
+  if (!context.ok) {
+    return { ok: false, error: context.error };
+  }
+
+  const planId = normalizeString(formData.get("plan_id"));
+  const areaKey = normalizeString(formData.get("area_key"));
+  const mode = normalizeString(formData.get("mode"));
+
+  if (mode !== "hide" && mode !== "show") {
+    return {
+      ok: false,
+      error: { code: "VALIDATION_FAILED", message: "요청을 처리할 수 없습니다." },
+    };
+  }
+
+  const { data: plan, error: planError } = await getOwnedPlan(
+    context.serviceClient,
+    context.profileId,
+  );
+
+  if (planError || !plan || plan.id !== planId) {
+    return {
+      ok: false,
+      error: { code: "NOT_FOUND", message: "목실기 정보를 찾을 수 없습니다." },
+    };
+  }
+
+  const loaded = await loadAreaSlotsWithGoals(context.serviceClient, plan.id);
+
+  if (!loaded.ok) {
+    return {
+      ok: false,
+      error: { code: "MOKSILGI_QUERY_FAILED", message: "목표 영역을 불러올 수 없습니다." },
+    };
+  }
+
+  const slot = loaded.slots.find((item) => item.areaKey === areaKey);
+  const target = mode === "hide" ? slot?.live : slot?.live ? null : slot?.hidden;
+
+  if (!slot || !target) {
+    return {
+      ok: false,
+      error: { code: "NOT_FOUND", message: "목표 영역을 찾을 수 없습니다." },
+    };
+  }
+
+  if (mode === "hide") {
+    if (loaded.usedAreaIds.has(target.id)) {
+      return {
+        ok: false,
+        error: {
+          code: "VALIDATION_FAILED",
+          message: "세부 목표가 있는 영역은 숨길 수 없습니다. 세부 목표를 먼저 정리해 주세요.",
+        },
+      };
+    }
+
+    const liveCount = loaded.slots.filter((item) => item.live !== null).length;
+    if (liveCount <= 1) {
+      return {
+        ok: false,
+        error: { code: "VALIDATION_FAILED", message: "목표 영역은 하나 이상 남아 있어야 합니다." },
+      };
+    }
+  }
+
+  const now = new Date().toISOString();
+  const { data: updatedArea, error } = await areaStateTable(context.serviceClient)
+    .update({ deleted_at: mode === "hide" ? now : null, updated_at: now })
+    .eq("id", target.id)
+    .eq("plan_id", plan.id)
+    .select("id")
+    .maybeSingle();
+
+  if (error || !updatedArea) {
+    return {
+      ok: false,
+      error: { code: "SAVE_FAILED", message: "목표 영역을 저장할 수 없습니다." },
+    };
+  }
+
+  await markPlanSelfUpdated({
+    changeReason:
+      mode === "hide"
+        ? `목표 영역 숨기기: ${target.area_title}`
+        : `목표 영역 다시 보이기: ${target.area_title}`,
+    plan,
+    profileId: context.profileId,
+    serviceClient: context.serviceClient,
+  });
   return { ok: true, planId: plan.id };
 }
 
