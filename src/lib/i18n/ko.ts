@@ -47,6 +47,7 @@ export const ko: MessageDictionary = {
   "auth.signup.success": "가입 신청이 접수되었습니다. 관리자 승인 후 이메일로 안내드립니다.",
   "auth.signup.duplicatePending": "이미 처리 대기 중인 신청이 있습니다.",
   "auth.signup.error": "가입 신청 중 오류가 발생했습니다.",
+  "auth.signup.rateLimited": "신청이 잠시 많습니다. 잠시 후 다시 시도해 주세요.",
   "auth.signup.backToLogin": "로그인으로 돌아가기",
 
   "confirm.deleteTitle": "정말 삭제하시겠습니까?",

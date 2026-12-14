@@ -34,6 +34,9 @@ type SignupFormProps = {
 const SELF_SIGNUP_ROLES: UserRole[] = ["coachee", "coach"];
 
 const UNIQUE_VIOLATION_CODE = "23505";
+// 0057 트리거가 횟수 제한에 걸리면 SQLSTATE PT429(HTTP 429)로 거절한다.
+const RATE_LIMITED_CODE = "PT429";
+const RATE_LIMITED_MARKER = "SIGNUP_RATE_LIMITED";
 
 // Mirrors MINISTRY_POSITION_OPTIONS in AdminUserDirectCreatePanel.tsx.
 const MINISTRY_POSITION_OPTIONS = [
@@ -100,6 +103,10 @@ export function SignupForm({ translations }: SignupFormProps) {
     translations.duplicatePending ?? "이미 처리 대기 중인 신청이 있습니다.",
   );
   const errorText = t("auth.signup.error", translations.error ?? "가입 신청 중 오류가 발생했습니다.");
+  const rateLimitedText = t(
+    "auth.signup.rateLimited",
+    "신청이 잠시 많습니다. 잠시 후 다시 시도해 주세요.",
+  );
   const backToLoginText = t(
     "auth.signup.backToLogin",
     translations.backToLogin ?? "로그인으로 돌아가기",
@@ -137,8 +144,15 @@ export function SignupForm({ translations }: SignupFormProps) {
     setIsSubmitting(false);
 
     if (error) {
+      const isRateLimited =
+        error.code === RATE_LIMITED_CODE ||
+        (error.message ?? "").includes(RATE_LIMITED_MARKER);
       setErrorMessage(
-        error.code === UNIQUE_VIOLATION_CODE ? duplicatePendingText : errorText,
+        isRateLimited
+          ? rateLimitedText
+          : error.code === UNIQUE_VIOLATION_CODE
+            ? duplicatePendingText
+            : errorText,
       );
       return;
     }

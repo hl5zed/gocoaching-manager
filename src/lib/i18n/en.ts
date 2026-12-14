@@ -47,6 +47,7 @@ export const en: MessageDictionary = {
   "auth.signup.success": "Your request has been submitted. You'll be notified by email once an admin reviews it.",
   "auth.signup.duplicatePending": "A request is already pending for this email.",
   "auth.signup.error": "Something went wrong while submitting your request.",
+  "auth.signup.rateLimited": "Too many requests right now. Please try again in a little while.",
   "auth.signup.backToLogin": "Back to login",
 
   "confirm.deleteTitle": "Are you sure you want to delete this?",
