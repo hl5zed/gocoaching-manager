@@ -1,11 +1,12 @@
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
+import type { SupabaseClient } from "@supabase/supabase-js";
 import {
   DEFAULT_PRINT_OPTIONS,
   normalizePrintOptions,
   type PrintOptions,
 } from "@/lib/print/print-options";
 import { DEFAULT_TIMEZONE, normalizeTimezone } from "@/lib/timezone";
-import type { OrganizationType } from "@/types/database";
+import type { OrganizationType, Database } from "@/types/database";
 import { getOrganizationTypeLabel } from "@/lib/api/admin/organizations";
 
 export type SystemDefaultLocale = "ko" | "en";
@@ -43,9 +44,7 @@ export type GlobalSystemSettings = {
 
 export type UpdateGlobalSystemSettingsInput = Partial<GlobalSystemSettings>;
 
-type DynamicSupabaseClient = {
-  from: (table: string) => any;
-};
+type DynamicSupabaseClient = SupabaseClient<Database>;
 
 type RawSystemSetting = {
   key: string;
@@ -137,7 +136,7 @@ function getDynamicClient(): DynamicSupabaseClient {
     throw new Error(error ?? "Supabase service client is not configured.");
   }
 
-  return client as unknown as DynamicSupabaseClient;
+  return client;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

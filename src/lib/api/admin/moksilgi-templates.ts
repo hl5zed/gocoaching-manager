@@ -38,37 +38,13 @@ export type MoksilgiAreaTemplateInput = {
   isActive: boolean;
 };
 
-type SettingError = { message: string } | null;
+type ServiceClient = NonNullable<ReturnType<typeof createSupabaseServiceClient>["client"]>;
 
-type SettingRow = {
-  scope_type: "global";
-  scope_id: null;
-  key: typeof MOKSILGI_AREA_TEMPLATES_KEY;
-  value: { templates: MoksilgiAreaTemplate[] };
-  value_type: "json";
-  description: string;
-  updated_by: string;
-  updated_at: string;
-};
+function fromSettings(client: ServiceClient) {
+  return client.from("system_settings");
+}
 
-// system_settings는 생성된 DB 타입에 없으므로, 이 파일에서 쓰는 메서드만 좁게 정의한다.
-type SettingsTable = {
-  select: (columns: "value") => {
-    eq: (column: "scope_type", value: "global") => {
-      is: (column: "scope_id", value: null) => {
-        eq: (column: "key", value: typeof MOKSILGI_AREA_TEMPLATES_KEY) => {
-          maybeSingle: () => Promise<{ data: { value: unknown } | null; error: SettingError }>;
-        };
-      };
-    };
-  };
-  upsert: (
-    row: SettingRow,
-    options: { onConflict: "scope_type,scope_id,key" },
-  ) => Promise<{ error: SettingError }>;
-};
-
-type SettingsClient = { from: (table: "system_settings") => SettingsTable };
+type SettingsTable = ReturnType<typeof fromSettings>;
 
 function settingsTable(): { table: SettingsTable | null; error: string | null } {
   const { client, error } = createSupabaseServiceClient();
@@ -78,7 +54,7 @@ function settingsTable(): { table: SettingsTable | null; error: string | null } 
   }
 
   return {
-    table: (client as unknown as SettingsClient).from("system_settings"),
+    table: fromSettings(client),
     error: null,
   };
 }

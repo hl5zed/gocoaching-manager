@@ -8,6 +8,8 @@ import {
 import { requireAdminProfile } from "@/lib/auth/require-admin-profile";
 import { validatePrintOptionsInput } from "@/lib/print/print-options";
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import type { Database } from "@/types/database";
 import { normalizeTimezone } from "@/lib/timezone";
 
 const ALLOWED_SETTING_KEYS = [
@@ -20,9 +22,7 @@ const ALLOWED_SETTING_KEYS = [
 
 type AllowedSettingKey = (typeof ALLOWED_SETTING_KEYS)[number];
 
-type DynamicSupabaseClient = {
-  from: (table: string) => any;
-};
+type DynamicSupabaseClient = SupabaseClient<Database>;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -88,7 +88,7 @@ async function validateCountryId(value: unknown): Promise<string | null | { erro
     };
   }
 
-  const supabase = client as unknown as DynamicSupabaseClient;
+  const supabase = client;
   const { data, error } = await supabase
     .from("countries")
     .select("id,is_active")

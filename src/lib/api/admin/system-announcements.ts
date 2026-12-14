@@ -7,7 +7,8 @@ import { getVerifiedProfileId } from "@/lib/auth/verified-identity";
 import { hasRole } from "@/lib/auth/has-role";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
-import type { UserRole } from "@/types/database";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import type { UserRole, Database } from "@/types/database";
 
 export const ANNOUNCEMENT_AUDIENCES = ["all", "admin"] as const;
 export const ANNOUNCEMENT_PLACEMENTS = [
@@ -49,9 +50,7 @@ export type SystemAnnouncementMutationInput = {
   title?: unknown;
 };
 
-type DynamicSupabaseClient = {
-  from: (table: string) => any;
-};
+type DynamicSupabaseClient = SupabaseClient<Database>;
 
 type MutationValues = {
   audience?: SystemAnnouncementAudience;
@@ -121,7 +120,7 @@ function getServiceClient(): DynamicSupabaseClient {
     throw new Error(error ?? "Supabase service client is not configured.");
   }
 
-  return client as unknown as DynamicSupabaseClient;
+  return client;
 }
 
 function isAnnouncementAudience(
@@ -400,12 +399,20 @@ export async function createSystemAnnouncement(
     return { announcement: null, error: validation.error };
   }
 
+  // "create" 모드 검증을 통과하면 audience·body·placement·title이 항상 채워져 있다.
+  const createValues = validation.values as MutationValues & {
+    audience: SystemAnnouncementAudience;
+    body: string;
+    placement: SystemAnnouncementPlacement;
+    title: string;
+  };
+
   try {
     const client = getServiceClient();
     const { data, error } = await client
       .from("system_announcements")
       .insert({
-        ...validation.values,
+        ...createValues,
         created_by: actorProfileId,
         updated_by: actorProfileId,
       })
@@ -616,7 +623,7 @@ export async function getActiveAnnouncementsForCurrentUser({
   if (!inflight) {
     inflight = (async () => {
       const supabase = await createSupabaseServerClient();
-      const client = supabase as unknown as DynamicSupabaseClient;
+      const client = supabase;
       const now = new Date().toISOString();
       const { data, error } = await client
         .from("system_announcements")
