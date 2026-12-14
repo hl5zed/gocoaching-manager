@@ -121,65 +121,16 @@ const RECORD_SELECT =
 const SUMMARY_SELECT =
   "id, plan_id, profile_id, year, month, spiritual_rate, intellectual_rate, physical_rate, social_rate, other_rate, total_rate, average_rate, created_at, updated_at";
 
-type RecordTable = {
-  insert: (values: InsertDto<"moksilgi_monthly_records">) => {
-    select: (columns: "id") => {
-      single: () => Promise<{ data: IdRow | null; error: PostgrestErrorLike | null }>;
-    };
-  };
-  update: (values: UpdateDto<"moksilgi_monthly_records">) => {
-    eq: (column: "id", value: string) => {
-      eq: (column: "profile_id", value: string) => {
-        is: (column: "deleted_at", value: null) => {
-          select: (columns: "id") => {
-            maybeSingle: () => Promise<{ data: IdRow | null; error: PostgrestErrorLike | null }>;
-          };
-        };
-      };
-    };
-  };
-};
-
-type SummaryTable = {
-  insert: (values: InsertDto<"moksilgi_monthly_summaries">) => Promise<{
-    data: null;
-    error: PostgrestErrorLike | null;
-  }>;
-  update: (values: UpdateDto<"moksilgi_monthly_summaries">) => {
-    eq: (column: "id", value: string) => {
-      select: (columns: "id") => {
-        maybeSingle: () => Promise<{
-          data: IdRow | null;
-          error: PostgrestErrorLike | null;
-        }>;
-      };
-    };
-  };
-};
-
 function recordTable(client: ServiceClient) {
-  return client.from("moksilgi_monthly_records") as unknown as RecordTable;
+  return client.from("moksilgi_monthly_records");
 }
 
 function summaryTable(client: ServiceClient) {
-  return client.from("moksilgi_monthly_summaries") as unknown as SummaryTable;
+  return client.from("moksilgi_monthly_summaries");
 }
 
-type DetailGoalTable = {
-  update: (values: UpdateDto<"moksilgi_detail_goals">) => {
-    eq: (column: "id", value: string) => {
-      eq: (column: "plan_id", value: string) => {
-        is: (
-          column: "deleted_at",
-          value: null,
-        ) => Promise<{ error: PostgrestErrorLike | null }>;
-      };
-    };
-  };
-};
-
 function detailGoalTable(client: ServiceClient) {
-  return client.from("moksilgi_detail_goals") as unknown as DetailGoalTable;
+  return client.from("moksilgi_detail_goals");
 }
 
 function safeInt(value: unknown, fallback: number) {
@@ -750,7 +701,7 @@ export async function saveMyMoksilgiMonthlyRecord(
 
   // Round 2 (병렬): record upsert + summary 구조 lightweight 조회.
   const upsertStartedAt = performance.now();
-  const upsertP: Promise<{ data: IdRow | null; error: PostgrestErrorLike | null }> =
+  const upsertP: PromiseLike<{ data: IdRow | null; error: PostgrestErrorLike | null }> =
     existingRecord !== null
       ? recordTable(context.serviceClient)
           .update(payload)

@@ -202,155 +202,12 @@ type PlanOrderChain = {
   };
 };
 
-type PlanTable = {
-  select: (columns: typeof PLAN_SELECT) => {
-    eq: (column: "profile_id", value: string) => {
-      eq: (column: "status", value: MoksilgiStatus) => {
-        is: (column: "deleted_at", value: null) => PlanOrderChain;
-      };
-    };
-  };
-  insert: (values: InsertDto<"moksilgi_plans">) => {
-    select: (columns: "id") => {
-      single: () => Promise<{ data: IdRow | null; error: PostgrestErrorLike | null }>;
-    };
-  };
-  update: (values: UpdateDto<"moksilgi_plans">) => {
-    eq: (column: "id" | "profile_id", value: string) => {
-      eq: (column: "id" | "profile_id", value: string) => {
-        is: (column: "deleted_at", value: null) => {
-          select: {
-            (columns: "id"): {
-              maybeSingle: () => Promise<{
-                data: IdRow | null;
-                error: PostgrestErrorLike | null;
-              }>;
-            };
-            (columns: typeof PLAN_SELECT): {
-              maybeSingle: () => Promise<{
-                data: MoksilgiPlan | null;
-                error: PostgrestErrorLike | null;
-              }>;
-            };
-          };
-        };
-      };
-    };
-  };
-};
-
-type AreaTable = {
-  select: (columns: typeof AREA_SELECT | "id, area_key") => {
-    eq: (column: "plan_id", value: string) => {
-      is: (column: "deleted_at", value: null) => {
-        order: (
-          column: "sort_order",
-          options: { ascending: boolean },
-        ) => Promise<{
-          data: MoksilgiGoalArea[] | null;
-          error: PostgrestErrorLike | null;
-        }>;
-      };
-    };
-  };
-  insert: (values: Array<InsertDto<"moksilgi_goal_areas">>) => Promise<{
-    data: null;
-    error: PostgrestErrorLike | null;
-  }>;
-  update: (values: UpdateDto<"moksilgi_goal_areas">) => {
-    eq: (column: "id" | "plan_id", value: string) => {
-      eq: (column: "id" | "plan_id", value: string) => {
-        is: (column: "deleted_at", value: null) => {
-          select: (columns: "id") => {
-            maybeSingle: () => Promise<{
-              data: IdRow | null;
-              error: PostgrestErrorLike | null;
-            }>;
-          };
-        };
-      };
-    };
-  };
-};
-
-type DetailGoalTable = {
-  select: (columns: typeof DETAIL_GOAL_SELECT) => {
-    eq: (column: "plan_id", value: string) => {
-      is: (column: "deleted_at", value: null) => {
-        order: (
-          column: "sort_order",
-          options: { ascending: boolean },
-        ) => Promise<{
-          data: MoksilgiDetailGoal[] | null;
-          error: PostgrestErrorLike | null;
-        }>;
-      };
-    };
-  };
-  insert: (values: InsertDto<"moksilgi_detail_goals">) => {
-    select: (columns: "id") => {
-      single: () => Promise<{ data: IdRow | null; error: PostgrestErrorLike | null }>;
-    };
-  };
-  update: (values: UpdateDto<"moksilgi_detail_goals">) => {
-    eq: (column: "id" | "plan_id" | "area_id", value: string) => {
-      eq: (column: "id" | "plan_id" | "area_id", value: string) => {
-        eq: (column: "id" | "plan_id" | "area_id", value: string) => {
-          is: (
-            column: "deleted_at",
-            value: null,
-          ) => Promise<{ data: null; error: PostgrestErrorLike | null }> & {
-            select: (columns: "id") => {
-              maybeSingle: () => Promise<{
-                data: IdRow | null;
-                error: PostgrestErrorLike | null;
-              }>;
-            };
-          };
-        };
-      };
-    };
-  };
-};
-
 function planTable(client: ServiceSupabaseClient) {
-  return client.from("moksilgi_plans") as unknown as PlanTable;
+  return client.from("moksilgi_plans");
 }
 
-// 버전 번호를 "읽은 값 그대로일 때만" 올리기 위한 좁은 타입(낙관적 잠금).
-type PlanVersionTable = {
-  select: (columns: "version_number") => {
-    eq: (column: "id", value: string) => {
-      eq: (column: "profile_id", value: string) => {
-        is: (column: "deleted_at", value: null) => {
-          maybeSingle: () => Promise<{
-            data: { version_number: number } | null;
-            error: PostgrestErrorLike | null;
-          }>;
-        };
-      };
-    };
-  };
-  update: (values: UpdateDto<"moksilgi_plans">) => {
-    eq: (column: "id", value: string) => {
-      eq: (column: "profile_id", value: string) => {
-        eq: (column: "version_number", value: number) => {
-          is: (column: "deleted_at", value: null) => {
-            select: (columns: typeof PLAN_SELECT) => {
-              maybeSingle: () => Promise<{
-                data: MoksilgiPlan | null;
-                error: PostgrestErrorLike | null;
-              }>;
-            };
-          };
-        };
-      };
-    };
-  };
-};
-
 function planVersionTable(client: ServiceSupabaseClient) {
-  return client.from("moksilgi_plans") as unknown as PlanVersionTable;
+  return client.from("moksilgi_plans");
 }
 
 const PLAN_VERSION_BUMP_MAX_ATTEMPTS = 3;
@@ -413,46 +270,8 @@ async function updatePlanWithNextVersion({
 }
 
 function areaTable(client: ServiceSupabaseClient) {
-  return client.from("moksilgi_goal_areas") as unknown as AreaTable;
+  return client.from("moksilgi_goal_areas");
 }
-
-// 숨긴 영역(deleted_at 있음)까지 함께 읽고, 숨김/다시 보이기를 저장할 때 쓰는 좁은 타입.
-type AreaStateTable = {
-  select: (columns: typeof AREA_STATE_SELECT) => {
-    eq: (column: "plan_id", value: string) => {
-      order: (
-        column: "sort_order",
-        options: { ascending: boolean },
-      ) => Promise<{
-        data: MoksilgiGoalAreaState[] | null;
-        error: PostgrestErrorLike | null;
-      }>;
-    };
-  };
-  update: (values: UpdateDto<"moksilgi_goal_areas">) => {
-    eq: (column: "id", value: string) => {
-      eq: (column: "plan_id", value: string) => {
-        select: (columns: "id") => {
-          maybeSingle: () => Promise<{
-            data: IdRow | null;
-            error: PostgrestErrorLike | null;
-          }>;
-        };
-      };
-    };
-  };
-  // 여러 영역을 한 문장(INSERT ... ON CONFLICT (id) DO UPDATE)으로 함께 저장한다.
-  // 한 문장이므로 전부 반영되거나 하나도 반영되지 않는다.
-  upsert: (
-    values: Array<AreaStateUpsertRow>,
-    options: { onConflict: "id" },
-  ) => {
-    select: (columns: "id") => Promise<{
-      data: IdRow[] | null;
-      error: PostgrestErrorLike | null;
-    }>;
-  };
-};
 
 // 모든 행이 같은 칼럼을 갖도록 고정한다(빠진 칼럼이 NULL로 채워지는 일을 막는다).
 type AreaStateUpsertRow = Pick<
@@ -468,7 +287,7 @@ type AreaStateUpsertRow = Pick<
 >;
 
 function areaStateTable(client: ServiceSupabaseClient) {
-  return client.from("moksilgi_goal_areas") as unknown as AreaStateTable;
+  return client.from("moksilgi_goal_areas");
 }
 
 type AreaSlot = {
@@ -505,7 +324,7 @@ function toPublicArea(row: MoksilgiGoalAreaState): MoksilgiGoalArea {
 }
 
 function detailGoalTable(client: ServiceSupabaseClient) {
-  return client.from("moksilgi_detail_goals") as unknown as DetailGoalTable;
+  return client.from("moksilgi_detail_goals");
 }
 
 function normalizeString(value: unknown) {

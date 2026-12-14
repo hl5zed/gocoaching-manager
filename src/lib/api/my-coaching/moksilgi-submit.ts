@@ -8,35 +8,6 @@ export type SubmitMoksilgiResult =
   | { ok: true }
   | { ok: false; error: string };
 
-type PlanRow = {
-  id: string;
-  version_number: number;
-  version_type: string;
-  status: string;
-};
-
-type UpdateValues = Record<string, string | number | null>;
-type UpdateChain = {
-  update: (values: UpdateValues) => {
-    eq: (col: string, val: string) => {
-      eq: (col: string, val: string) => {
-        eq: (col: "version_number", val: number) => {
-          is: (col: string, val: null) => {
-            select: (columns: "id") => {
-              maybeSingle: () => Promise<{
-                data: { id: string } | null;
-                error: { message: string } | null;
-              }>;
-            };
-          };
-        };
-      };
-    };
-  };
-};
-
-type ProfileRow = { id: string };
-
 export async function submitMoksilgiToCoach(
   planId: string,
 ): Promise<SubmitMoksilgiResult> {
@@ -66,7 +37,7 @@ export async function submitMoksilgiToCoach(
     return { ok: false, error: "프로필을 찾을 수 없습니다." };
   }
 
-  const profileId = (profileRaw as unknown as ProfileRow).id;
+  const profileId = profileRaw.id;
 
   const { data: planRaw, error: planError } = await supabase
     .from("moksilgi_plans")
@@ -81,7 +52,7 @@ export async function submitMoksilgiToCoach(
     return { ok: false, error: "목실기 정보를 찾을 수 없습니다." };
   }
 
-  const plan = planRaw as unknown as PlanRow;
+  const plan = planRaw;
 
   if (plan.version_type === "submitted") {
     return { ok: false, error: "이미 코치에게 제출된 상태입니다." };
@@ -97,9 +68,8 @@ export async function submitMoksilgiToCoach(
   const now = new Date().toISOString();
 
   // 읽은 버전 번호가 그대로일 때만 제출한다(동시 저장 시 같은 버전 번호를 두 번 쓰지 않도록).
-  const { data: updatedPlan, error: updateError } = await (
-    supabase.from("moksilgi_plans") as unknown as UpdateChain
-  )
+  const { data: updatedPlan, error: updateError } = await supabase
+    .from("moksilgi_plans")
     .update({
       version_number: nextVersionNumber,
       version_type: "submitted",

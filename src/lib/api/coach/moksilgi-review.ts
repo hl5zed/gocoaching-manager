@@ -2,7 +2,11 @@ import { getSession } from "@/lib/auth/getSession";
 import { getVerifiedProfileId } from "@/lib/auth/verified-identity";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
-import type { MoksilgiReviewStatus, MoksilgiVersionType } from "@/types/database";
+import type {
+  MoksilgiReviewStatus,
+  MoksilgiVersionType,
+  UpdateDto,
+} from "@/types/database";
 
 // ------------------------------------------------------------------
 // 타입
@@ -63,31 +67,6 @@ type PlanStatusRow = {
   version_type: string;
 };
 
-type ProfileIdRow = { id: string };
-type RelationshipIdRow = { id: string };
-
-type PlanReviewInsert = {
-  plan_id: string;
-  version_id: null;
-  coach_profile_id: string;
-  review_status: MoksilgiReviewStatus;
-  feedback_content: string | null;
-  created_at: string;
-  updated_at: string;
-};
-
-type InsertTable<T> = {
-  insert: (values: T) => Promise<{ error: { message: string; code?: string } | null }>;
-};
-
-type UpdateChain = {
-  update: (values: Record<string, string | null>) => {
-    eq: (col: string, val: string) => {
-      is: (col: string, val: null) => Promise<{ error: { message: string; code?: string } | null }>;
-    };
-  };
-};
-
 type ServiceClient = NonNullable<
   ReturnType<typeof createSupabaseServiceClient>["client"]
 >;
@@ -123,7 +102,7 @@ async function resolveCoachProfileId(): Promise<
 
   return {
     ok: true,
-    coachProfileId: (profileRaw as unknown as ProfileIdRow).id,
+    coachProfileId: profileRaw.id,
   };
 }
 
@@ -151,7 +130,7 @@ async function verifyCoachAccessToPlan(
     return { ok: false, error: "목실기를 찾을 수 없습니다." };
   }
 
-  const plan = planRaw as unknown as PlanStatusRow;
+  const plan = planRaw;
 
   const { data: relationships, error: relError } = await serviceClient
     .from("coaching_relationships")
@@ -269,9 +248,7 @@ export async function createCoachReview(
   const feedbackContent = input.feedback_content.trim() || null;
 
   // 피드백 저장
-  const { error: insertError } = await (
-    serviceClient.from("moksilgi_plan_reviews") as unknown as InsertTable<PlanReviewInsert>
-  ).insert({
+  const { error: insertError } = await serviceClient.from("moksilgi_plan_reviews").insert({
     plan_id: input.plan_id,
     version_id: null,
     coach_profile_id: profileResult.coachProfileId,
@@ -291,7 +268,7 @@ export async function createCoachReview(
     input.review_status,
     accessResult.plan.version_type as MoksilgiVersionType,
   );
-  const planUpdateValues: Record<string, string | null> = {
+  const planUpdateValues: UpdateDto<"moksilgi_plans"> = {
     version_type: newVersionType,
     updated_at: now,
   };
@@ -300,9 +277,8 @@ export async function createCoachReview(
     planUpdateValues.approved_by_profile_id = profileResult.coachProfileId;
   }
 
-  const { error: updateError } = await (
-    serviceClient.from("moksilgi_plans") as unknown as UpdateChain
-  )
+  const { error: updateError } = await serviceClient
+    .from("moksilgi_plans")
     .update(planUpdateValues)
     .eq("id", input.plan_id)
     .is("deleted_at", null);
