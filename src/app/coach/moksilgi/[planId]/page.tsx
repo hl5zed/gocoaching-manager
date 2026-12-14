@@ -23,6 +23,7 @@ import {
   type CoachMoksilgiPeriodSummary,
   type CoachMoksilgiSummaryRow,
 } from "@/lib/api/coach/moksilgi-detail";
+import { isCustomMoksilgiArea } from "@/lib/api/my-coaching/moksilgi";
 import {
   calculateMoksilgiPeriodProgress,
   formatMoksilgiPeriodKey,
@@ -499,12 +500,24 @@ function PeriodProgressCard({
   );
 }
 
+// 코치이가 영역 이름을 직접 정했으면 표 머리글에 그 이름을 보인다(번역 대상 아님, 표시 전용).
+function customAreaHeader(
+  areas: CoachMoksilgiGoalArea[],
+  key: CoachMoksilgiGoalArea["area_key"],
+  goalNumber: number,
+) {
+  const area = areas.find((item) => item.area_key === key);
+  return area && isCustomMoksilgiArea(area) ? `목표${goalNumber}: ${area.area_title}` : null;
+}
+
 function SummaryTable({
+  areas = [],
   cumulativeRow,
   periodProgress,
   rows,
   year,
 }: {
+  areas?: CoachMoksilgiGoalArea[];
   cumulativeRow: CoachMoksilgiSummaryRow;
   /** 기간이 있으면 마지막 열을 "진도 대비"로 표시한다 */
   periodProgress?: MoksilgiPeriodProgress | null;
@@ -526,16 +539,24 @@ function SummaryTable({
               <I18nText k="coach.moksilgi.detail.goalAchievement" fallback="목표 / 성취" />
             </th>
             <th className="px-3 py-2 font-semibold">
-              <I18nText k="coach.moksilgi.detail.goal1Spiritual" fallback="목표1: 영적 성장" />
+              {customAreaHeader(areas, "spiritual", 1) ?? (
+                <I18nText k="coach.moksilgi.detail.goal1Spiritual" fallback="목표1: 영적 성장" />
+              )}
             </th>
             <th className="px-3 py-2 font-semibold">
-              <I18nText k="coach.moksilgi.detail.goal2Intellectual" fallback="목표2: 지적 성장" />
+              {customAreaHeader(areas, "intellectual", 2) ?? (
+                <I18nText k="coach.moksilgi.detail.goal2Intellectual" fallback="목표2: 지적 성장" />
+              )}
             </th>
             <th className="px-3 py-2 font-semibold">
-              <I18nText k="coach.moksilgi.detail.goal3Physical" fallback="목표3: 육체적 성장" />
+              {customAreaHeader(areas, "physical", 3) ?? (
+                <I18nText k="coach.moksilgi.detail.goal3Physical" fallback="목표3: 육체적 성장" />
+              )}
             </th>
             <th className="px-3 py-2 font-semibold">
-              <I18nText k="coach.moksilgi.detail.goal4Social" fallback="목표4: 사회적 성장" />
+              {customAreaHeader(areas, "social", 4) ?? (
+                <I18nText k="coach.moksilgi.detail.goal4Social" fallback="목표4: 사회적 성장" />
+              )}
             </th>
             <th className="px-3 py-2 font-semibold">
               1~4 <I18nText k="coach.moksilgi.total" fallback="종합" />
@@ -1022,6 +1043,7 @@ export default async function CoachMoksilgiDetailPage({
               <PeriodProgressCard periodSummary={data.periodSummary} progress={periodProgress} />
             ) : null}
             <SummaryTable
+              areas={data.areas}
               cumulativeRow={data.cumulativeRow}
               periodProgress={periodProgress}
               rows={data.summaryRows}

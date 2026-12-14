@@ -19,6 +19,7 @@ import {
   getCoachMoksilgi,
   type CoachMoksilgiItem,
 } from "@/lib/api/coach/moksilgi";
+import { isCustomMoksilgiArea } from "@/lib/api/my-coaching/moksilgi";
 import {
   DEFAULT_TIMEZONE,
   formatDateInTimezone,
@@ -123,6 +124,16 @@ function ProfileMissing() {
   );
 }
 
+// 코치이가 영역 이름을 직접 정했으면 그 이름을, 아니면 기존 짧은 이름을 보인다(표시 전용).
+function cardAreaLabel(
+  item: CoachMoksilgiItem,
+  key: CoachMoksilgiItem["area_labels"][number]["area_key"],
+  fallback: string,
+) {
+  const area = item.area_labels.find((label) => label.area_key === key);
+  return area && isCustomMoksilgiArea(area) ? area.area_title : fallback;
+}
+
 function MoksilgiCard({ item }: { item: CoachMoksilgiItem }) {
   const reviewAlert = VERSION_TYPE_ALERT[item.version_type ?? ""];
 
@@ -174,19 +185,27 @@ function MoksilgiCard({ item }: { item: CoachMoksilgiItem }) {
 
         <dl className="mt-4 grid grid-cols-4 gap-3">
           <div>
-            <dt className="text-xs font-medium text-ink-faint">영적</dt>
+            <dt className="break-keep text-xs font-medium text-ink-faint">
+              {cardAreaLabel(item, "spiritual", "영적")}
+            </dt>
             <dd className="mt-0.5 text-sm font-medium text-ink-strong">{formatPercent(item.spiritual_rate)}</dd>
           </div>
           <div>
-            <dt className="text-xs font-medium text-ink-faint">지적</dt>
+            <dt className="break-keep text-xs font-medium text-ink-faint">
+              {cardAreaLabel(item, "intellectual", "지적")}
+            </dt>
             <dd className="mt-0.5 text-sm font-medium text-ink-strong">{formatPercent(item.intellectual_rate)}</dd>
           </div>
           <div>
-            <dt className="text-xs font-medium text-ink-faint">육체적</dt>
+            <dt className="break-keep text-xs font-medium text-ink-faint">
+              {cardAreaLabel(item, "physical", "육체적")}
+            </dt>
             <dd className="mt-0.5 text-sm font-medium text-ink-strong">{formatPercent(item.physical_rate)}</dd>
           </div>
           <div>
-            <dt className="text-xs font-medium text-ink-faint">사회적</dt>
+            <dt className="break-keep text-xs font-medium text-ink-faint">
+              {cardAreaLabel(item, "social", "사회적")}
+            </dt>
             <dd className="mt-0.5 text-sm font-medium text-ink-strong">{formatPercent(item.social_rate)}</dd>
           </div>
         </dl>

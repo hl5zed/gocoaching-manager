@@ -65,7 +65,16 @@ type SummaryRow = Pick<
   | "average_rate"
 >;
 
-type GoalAreaRow = Pick<Tables<"moksilgi_goal_areas">, "id" | "plan_id" | "area_key">;
+type GoalAreaRow = Pick<
+  Tables<"moksilgi_goal_areas">,
+  "id" | "plan_id" | "area_key" | "area_title" | "area_subtitle" | "sort_order"
+>;
+
+/** 화면 표시용 영역 이름(코치이가 직접 정한 이름 포함). 달성률 계산에는 쓰지 않는다. */
+export type CoachMoksilgiAreaLabel = Pick<
+  Tables<"moksilgi_goal_areas">,
+  "area_key" | "area_title" | "area_subtitle" | "sort_order"
+>;
 
 type DetailGoalRow = Pick<Tables<"moksilgi_detail_goals">, "plan_id" | "area_id">;
 
@@ -83,6 +92,7 @@ export type CoachMoksilgiItem = MoksilgiPlanRow & {
   total_rate: number;
   average_rate: number;
   total_achievement_rate: number;
+  area_labels: CoachMoksilgiAreaLabel[];
 };
 
 export type GetCoachMoksilgiErrorCode =
@@ -300,7 +310,7 @@ export async function getCoachMoksilgi(year: number): Promise<GetCoachMoksilgiRe
       .order("month", { ascending: true }),
     serviceClient
       .from("moksilgi_goal_areas")
-      .select("id, plan_id, area_key")
+      .select("id, plan_id, area_key, area_title, area_subtitle, sort_order")
       .in("plan_id", planIds)
       .is("deleted_at", null),
     serviceClient
@@ -357,6 +367,12 @@ export async function getCoachMoksilgi(year: number): Promise<GetCoachMoksilgiRe
         total_rate: metrics.total_rate,
         average_rate: metrics.average_rate,
         total_achievement_rate: metrics.total_achievement_rate,
+        area_labels: planAreas.map((area) => ({
+          area_key: area.area_key,
+          area_title: area.area_title,
+          area_subtitle: area.area_subtitle,
+          sort_order: area.sort_order,
+        })),
       };
     }),
     error: null,

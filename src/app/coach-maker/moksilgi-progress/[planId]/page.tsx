@@ -9,6 +9,7 @@ import {
   type CoachMakerMoksilgiPeriodSummary,
   type CoachMakerMoksilgiProgressSummaryRow,
 } from "@/lib/api/coach-maker/moksilgi-progress-detail";
+import { isCustomMoksilgiArea } from "@/lib/api/my-coaching/moksilgi";
 import {
   calculateMoksilgiPeriodProgress,
   formatMoksilgiPeriodKey,
@@ -404,12 +405,21 @@ function PeriodProgressCard({
   );
 }
 
+const DEFAULT_SUMMARY_AREA_HEADERS = [
+  { key: "spiritual", label: "목표1: 영적 성장" },
+  { key: "intellectual", label: "목표2: 지적 성장" },
+  { key: "physical", label: "목표3: 육체적 성장" },
+  { key: "social", label: "목표4: 사회적 성장" },
+] as const;
+
 function SummaryTable({
+  areas = [],
   cumulativeRow,
   periodProgress,
   rows,
   year,
 }: {
+  areas?: CoachMakerMoksilgiProgressGoalArea[];
   cumulativeRow: CoachMakerMoksilgiProgressSummaryRow;
   /** 기간이 있으면 마지막 열을 "진도 대비"로 표시한다 */
   periodProgress?: MoksilgiPeriodProgress | null;
@@ -427,10 +437,17 @@ function SummaryTable({
         <thead>
           <tr className="border-b border-line-soft bg-surface-sunken text-left text-ink-muted">
             <th className="px-3 py-2 font-semibold">목표 / 성취</th>
-            <th className="px-3 py-2 font-semibold">목표1: 영적 성장</th>
-            <th className="px-3 py-2 font-semibold">목표2: 지적 성장</th>
-            <th className="px-3 py-2 font-semibold">목표3: 육체적 성장</th>
-            <th className="px-3 py-2 font-semibold">목표4: 사회적 성장</th>
+            {/* 코치이가 영역 이름을 직접 정했으면 그 이름을 보인다(표시 전용, 계산 변경 없음). */}
+            {DEFAULT_SUMMARY_AREA_HEADERS.map((header, index) => {
+              const area = areas.find((item) => item.area_key === header.key);
+              return (
+                <th className="px-3 py-2 font-semibold" key={header.key}>
+                  {area && isCustomMoksilgiArea(area)
+                    ? `목표${index + 1}: ${area.area_title}`
+                    : header.label}
+                </th>
+              );
+            })}
             <th className="px-3 py-2 font-semibold">1~4 종합</th>
             <th className="px-3 py-2 font-semibold">평균</th>
             <th className="px-3 py-2 font-semibold">{periodProgress ? "진도 대비" : "현재 달성률"}</th>
@@ -679,6 +696,7 @@ export default async function CoachMakerMoksilgiProgressDetailPage({
               <PeriodProgressCard periodSummary={data.periodSummary} progress={periodProgress} />
             ) : null}
             <SummaryTable
+              areas={data.areas}
               cumulativeRow={data.cumulativeRow}
               periodProgress={periodProgress}
               rows={data.summaryRows}
