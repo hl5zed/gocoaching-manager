@@ -529,6 +529,10 @@ function SummaryTable({
       ? getCurrentMonthInTimezone(DEFAULT_TIMEZONE)
       : null;
   const allRows = [...rows, cumulativeRow];
+  // 코치이가 "사용 안 함"으로 숨긴 영역은 열에서 뺀다(숨긴 영역은 areas에 들어오지 않는다).
+  // 영역 정보가 없으면 4영역 모두 보인다. 계산 값은 바뀌지 않는다.
+  const showArea = (key: CoachMoksilgiGoalArea["area_key"]) =>
+    areas.length === 0 || areas.some((area) => area.area_key === key);
 
   return (
     <div className="overflow-x-auto">
@@ -538,28 +542,36 @@ function SummaryTable({
             <th className="px-3 py-2 font-semibold">
               <I18nText k="coach.moksilgi.detail.goalAchievement" fallback="목표 / 성취" />
             </th>
+            {showArea("spiritual") ? (
+              <th className="px-3 py-2 font-semibold">
+                {customAreaHeader(areas, "spiritual", 1) ?? (
+                  <I18nText k="coach.moksilgi.detail.goal1Spiritual" fallback="목표1: 영적 성장" />
+                )}
+              </th>
+            ) : null}
+            {showArea("intellectual") ? (
+              <th className="px-3 py-2 font-semibold">
+                {customAreaHeader(areas, "intellectual", 2) ?? (
+                  <I18nText k="coach.moksilgi.detail.goal2Intellectual" fallback="목표2: 지적 성장" />
+                )}
+              </th>
+            ) : null}
+            {showArea("physical") ? (
+              <th className="px-3 py-2 font-semibold">
+                {customAreaHeader(areas, "physical", 3) ?? (
+                  <I18nText k="coach.moksilgi.detail.goal3Physical" fallback="목표3: 육체적 성장" />
+                )}
+              </th>
+            ) : null}
+            {showArea("social") ? (
+              <th className="px-3 py-2 font-semibold">
+                {customAreaHeader(areas, "social", 4) ?? (
+                  <I18nText k="coach.moksilgi.detail.goal4Social" fallback="목표4: 사회적 성장" />
+                )}
+              </th>
+            ) : null}
             <th className="px-3 py-2 font-semibold">
-              {customAreaHeader(areas, "spiritual", 1) ?? (
-                <I18nText k="coach.moksilgi.detail.goal1Spiritual" fallback="목표1: 영적 성장" />
-              )}
-            </th>
-            <th className="px-3 py-2 font-semibold">
-              {customAreaHeader(areas, "intellectual", 2) ?? (
-                <I18nText k="coach.moksilgi.detail.goal2Intellectual" fallback="목표2: 지적 성장" />
-              )}
-            </th>
-            <th className="px-3 py-2 font-semibold">
-              {customAreaHeader(areas, "physical", 3) ?? (
-                <I18nText k="coach.moksilgi.detail.goal3Physical" fallback="목표3: 육체적 성장" />
-              )}
-            </th>
-            <th className="px-3 py-2 font-semibold">
-              {customAreaHeader(areas, "social", 4) ?? (
-                <I18nText k="coach.moksilgi.detail.goal4Social" fallback="목표4: 사회적 성장" />
-              )}
-            </th>
-            <th className="px-3 py-2 font-semibold">
-              1~4 <I18nText k="coach.moksilgi.total" fallback="종합" />
+              <I18nText k="coach.moksilgi.total" fallback="종합" />
             </th>
             <th className="px-3 py-2 font-semibold">
               <I18nText k="coach.moksilgi.average" fallback="평균" />
@@ -593,10 +605,18 @@ function SummaryTable({
                     </Badge>
                   ) : null}
                 </th>
-                <td className="px-3 py-2">{formatPercent(row.spiritual_rate)}</td>
-                <td className="px-3 py-2">{formatPercent(row.intellectual_rate)}</td>
-                <td className="px-3 py-2">{formatPercent(row.physical_rate)}</td>
-                <td className="px-3 py-2">{formatPercent(row.social_rate)}</td>
+                {showArea("spiritual") ? (
+                  <td className="px-3 py-2">{formatPercent(row.spiritual_rate)}</td>
+                ) : null}
+                {showArea("intellectual") ? (
+                  <td className="px-3 py-2">{formatPercent(row.intellectual_rate)}</td>
+                ) : null}
+                {showArea("physical") ? (
+                  <td className="px-3 py-2">{formatPercent(row.physical_rate)}</td>
+                ) : null}
+                {showArea("social") ? (
+                  <td className="px-3 py-2">{formatPercent(row.social_rate)}</td>
+                ) : null}
                 <td className="px-3 py-2">{formatPercent(row.total_rate)}</td>
                 <td className="px-3 py-2">{formatPercent(row.overallRate)}</td>
                 <td className="px-3 py-2">

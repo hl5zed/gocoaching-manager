@@ -430,6 +430,11 @@ function SummaryTable({
   const currentMonth =
     today.getFullYear() === year ? today.getMonth() + 1 : null;
   const allRows = [...rows, cumulativeRow];
+  // 코치이가 "사용 안 함"으로 숨긴 영역은 열에서 뺀다(숨긴 영역은 areas에 들어오지 않는다).
+  // 영역 정보가 없으면 4영역 모두 보인다. 계산 값은 바뀌지 않는다.
+  const visibleHeaders = DEFAULT_SUMMARY_AREA_HEADERS.filter(
+    (header) => areas.length === 0 || areas.some((area) => area.area_key === header.key),
+  );
 
   return (
     <div className="overflow-x-auto">
@@ -438,17 +443,18 @@ function SummaryTable({
           <tr className="border-b border-line-soft bg-surface-sunken text-left text-ink-muted">
             <th className="px-3 py-2 font-semibold">목표 / 성취</th>
             {/* 코치이가 영역 이름을 직접 정했으면 그 이름을 보인다(표시 전용, 계산 변경 없음). */}
-            {DEFAULT_SUMMARY_AREA_HEADERS.map((header, index) => {
+            {visibleHeaders.map((header) => {
               const area = areas.find((item) => item.area_key === header.key);
+              const goalNumber = DEFAULT_SUMMARY_AREA_HEADERS.indexOf(header) + 1;
               return (
                 <th className="px-3 py-2 font-semibold" key={header.key}>
                   {area && isCustomMoksilgiArea(area)
-                    ? `목표${index + 1}: ${area.area_title}`
+                    ? `목표${goalNumber}: ${area.area_title}`
                     : header.label}
                 </th>
               );
             })}
-            <th className="px-3 py-2 font-semibold">1~4 종합</th>
+            <th className="px-3 py-2 font-semibold">종합</th>
             <th className="px-3 py-2 font-semibold">평균</th>
             <th className="px-3 py-2 font-semibold">{periodProgress ? "진도 대비" : "현재 달성률"}</th>
           </tr>
@@ -473,10 +479,11 @@ function SummaryTable({
                     </span>
                   ) : null}
                 </th>
-                <td className="px-3 py-2">{formatPercent(row.spiritual_rate)}</td>
-                <td className="px-3 py-2">{formatPercent(row.intellectual_rate)}</td>
-                <td className="px-3 py-2">{formatPercent(row.physical_rate)}</td>
-                <td className="px-3 py-2">{formatPercent(row.social_rate)}</td>
+                {visibleHeaders.map((header) => (
+                  <td className="px-3 py-2" key={header.key}>
+                    {formatPercent(row[`${header.key}_rate`])}
+                  </td>
+                ))}
                 <td className="px-3 py-2">{formatPercent(row.total_rate)}</td>
                 <td className="px-3 py-2">{formatPercent(row.overallRate)}</td>
                 <td className="px-3 py-2">

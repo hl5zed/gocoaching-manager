@@ -134,8 +134,22 @@ function cardAreaLabel(
   return area && isCustomMoksilgiArea(area) ? area.area_title : fallback;
 }
 
+// 코치이가 "사용 안 함"으로 숨긴 영역은 카드에서 뺀다(숨긴 영역은 area_labels에 들어오지 않는다).
+// 영역 정보가 없으면 4영역 모두 보인다. 계산 값은 바뀌지 않는다.
+function showCardArea(
+  item: CoachMoksilgiItem,
+  key: CoachMoksilgiItem["area_labels"][number]["area_key"],
+) {
+  return item.area_labels.length === 0 || item.area_labels.some((label) => label.area_key === key);
+}
+
+const CARD_AREA_GRID_CLASS = ["grid-cols-1", "grid-cols-1", "grid-cols-2", "grid-cols-3", "grid-cols-4"] as const;
+
 function MoksilgiCard({ item }: { item: CoachMoksilgiItem }) {
   const reviewAlert = VERSION_TYPE_ALERT[item.version_type ?? ""];
+  const visibleAreaCount = (["spiritual", "intellectual", "physical", "social"] as const).filter((key) =>
+    showCardArea(item, key),
+  ).length;
 
   return (
     <Card className={`print-card${reviewAlert?.tone === "danger" ? " ring-2 ring-red-400" : reviewAlert?.tone === "warning" ? " ring-2 ring-yellow-400" : ""}`}>
@@ -183,31 +197,39 @@ function MoksilgiCard({ item }: { item: CoachMoksilgiItem }) {
           </p>
         )}
 
-        <dl className="mt-4 grid grid-cols-4 gap-3">
-          <div>
-            <dt className="break-keep text-xs font-medium text-ink-faint">
-              {cardAreaLabel(item, "spiritual", "영적")}
-            </dt>
-            <dd className="mt-0.5 text-sm font-medium text-ink-strong">{formatPercent(item.spiritual_rate)}</dd>
-          </div>
-          <div>
-            <dt className="break-keep text-xs font-medium text-ink-faint">
-              {cardAreaLabel(item, "intellectual", "지적")}
-            </dt>
-            <dd className="mt-0.5 text-sm font-medium text-ink-strong">{formatPercent(item.intellectual_rate)}</dd>
-          </div>
-          <div>
-            <dt className="break-keep text-xs font-medium text-ink-faint">
-              {cardAreaLabel(item, "physical", "육체적")}
-            </dt>
-            <dd className="mt-0.5 text-sm font-medium text-ink-strong">{formatPercent(item.physical_rate)}</dd>
-          </div>
-          <div>
-            <dt className="break-keep text-xs font-medium text-ink-faint">
-              {cardAreaLabel(item, "social", "사회적")}
-            </dt>
-            <dd className="mt-0.5 text-sm font-medium text-ink-strong">{formatPercent(item.social_rate)}</dd>
-          </div>
+        <dl className={`mt-4 grid ${CARD_AREA_GRID_CLASS[visibleAreaCount]} gap-3`}>
+          {showCardArea(item, "spiritual") ? (
+            <div>
+              <dt className="break-keep text-xs font-medium text-ink-faint">
+                {cardAreaLabel(item, "spiritual", "영적")}
+              </dt>
+              <dd className="mt-0.5 text-sm font-medium text-ink-strong">{formatPercent(item.spiritual_rate)}</dd>
+            </div>
+          ) : null}
+          {showCardArea(item, "intellectual") ? (
+            <div>
+              <dt className="break-keep text-xs font-medium text-ink-faint">
+                {cardAreaLabel(item, "intellectual", "지적")}
+              </dt>
+              <dd className="mt-0.5 text-sm font-medium text-ink-strong">{formatPercent(item.intellectual_rate)}</dd>
+            </div>
+          ) : null}
+          {showCardArea(item, "physical") ? (
+            <div>
+              <dt className="break-keep text-xs font-medium text-ink-faint">
+                {cardAreaLabel(item, "physical", "육체적")}
+              </dt>
+              <dd className="mt-0.5 text-sm font-medium text-ink-strong">{formatPercent(item.physical_rate)}</dd>
+            </div>
+          ) : null}
+          {showCardArea(item, "social") ? (
+            <div>
+              <dt className="break-keep text-xs font-medium text-ink-faint">
+                {cardAreaLabel(item, "social", "사회적")}
+              </dt>
+              <dd className="mt-0.5 text-sm font-medium text-ink-strong">{formatPercent(item.social_rate)}</dd>
+            </div>
+          ) : null}
         </dl>
 
         <div className="mt-4 flex items-center justify-between">
