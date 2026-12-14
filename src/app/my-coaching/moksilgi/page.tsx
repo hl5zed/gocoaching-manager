@@ -21,6 +21,8 @@ import { I18nText } from "@/lib/i18n/I18nProvider";
 import {
   deleteMyMoksilgiDetailGoal,
   getMyMoksilgi,
+  isCustomMoksilgiArea,
+  saveMyMoksilgiAreaLabel,
   saveMyMoksilgiDetailGoal,
   saveMyMoksilgiPlan,
   MOKSILGI_VERSION_TYPE_LABELS,
@@ -442,6 +444,20 @@ async function saveAreaDetailGoalsAction(formData: FormData) {
   }
 
   redirect(`${base}&saved=detail${anchor}`);
+}
+
+// 목표 영역 이름·설명만 바꾼다. 내부 영역 값(area_key)과 성취율 계산은 그대로다.
+async function saveAreaLabelAction(formData: FormData) {
+  "use server";
+
+  const areaId = formString(formData, "area_id");
+  const result = await saveMyMoksilgiAreaLabel(formData);
+
+  if (!result.ok) {
+    redirect(detailGoalRedirectUrl("error", "area-label", areaId, areaAnchorId(areaId)));
+  }
+
+  redirect(detailGoalRedirectUrl("saved", "area-label", areaId, areaAnchorId(areaId)));
 }
 
 async function deleteDetailGoalAction(formData: FormData) {
@@ -1051,26 +1067,88 @@ export default async function MyMoksilgiPage({
                     }
 
                     const isOpenArea = openAreaId === area.id;
+                    // 직접 정한 영역 이름은 번역 문구 대신 저장된 이름을 그대로 보인다.
+                    const isCustomArea = isCustomMoksilgiArea(area);
 
                     return (
                       <div className="scroll-mt-20" id={areaAnchorId(area.id)} key={area.id}>
                       <MoksilgiAreaCard
                         areaKey={area.area_key}
                         areaSubtitle={
-                          <I18nText
-                            k={AREA_TRANSLATION_KEY_BY_AREA_KEY[area.area_key].subtitle}
-                            fallback={area.area_subtitle ?? ""}
-                          />
+                          isCustomArea ? (
+                            area.area_subtitle ?? ""
+                          ) : (
+                            <I18nText
+                              k={AREA_TRANSLATION_KEY_BY_AREA_KEY[area.area_key].subtitle}
+                              fallback={area.area_subtitle ?? ""}
+                            />
+                          )
                         }
                         areaTitle={
-                          <I18nText
-                            k={AREA_TRANSLATION_KEY_BY_AREA_KEY[area.area_key].title}
-                            fallback={`목표 ${area.sort_order}: ${area.area_title}`}
-                          />
+                          isCustomArea ? (
+                            `목표 ${area.sort_order}: ${area.area_title}`
+                          ) : (
+                            <I18nText
+                              k={AREA_TRANSLATION_KEY_BY_AREA_KEY[area.area_key].title}
+                              fallback={`목표 ${area.sort_order}: ${area.area_title}`}
+                            />
+                          )
                         }
+                        customLabel={isCustomArea}
                         defaultOpen={isOpenArea}
                         detailGoalCount={detailGoals.length}
                       >
+                        {isOpenArea && saved === "area-label" ? (
+                          <p className="rounded-control border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-700">
+                            목표 영역 이름이 저장되었습니다.
+                          </p>
+                        ) : null}
+                        {isOpenArea && error === "area-label" ? (
+                          <p className="rounded-control border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
+                            목표 영역 이름을 저장하지 못했습니다. 영역 이름을 비워 두지 않았는지(40자 이하) 확인한 뒤 다시 저장하세요.
+                          </p>
+                        ) : null}
+                        <details
+                          className="rounded-card border border-line-base bg-surface-app"
+                          open={isOpenArea && error === "area-label"}
+                        >
+                          <summary className="cursor-pointer px-4 py-3 text-sm font-medium text-ink-base">
+                            영역 이름 바꾸기
+                            <span className="ml-2 text-xs font-normal text-ink-muted">
+                              예: 개인전도, 팀전도, 전도행사
+                            </span>
+                          </summary>
+                          <form
+                            action={saveAreaLabelAction}
+                            className="space-y-3 border-t border-line-soft px-4 py-3"
+                          >
+                            <input name="plan_id" type="hidden" value={plan.id} />
+                            <input name="area_id" type="hidden" value={area.id} />
+                            <TextInput
+                              helpText="코칭 주제에 맞게 영역 이름을 정할 수 있습니다. 성취율 계산은 그대로 유지됩니다."
+                              label="영역 이름"
+                              maxLength={40}
+                              name="area_title"
+                              value={area.area_title}
+                            />
+                            <TextInput
+                              label="영역 설명 (선택)"
+                              maxLength={200}
+                              name="area_subtitle"
+                              value={area.area_subtitle}
+                            />
+                            <div className="flex flex-wrap items-center justify-end gap-2">
+                              {isCustomArea ? (
+                                <Button name="reset" size="sm" type="submit" value="1" variant="secondary">
+                                  기본 이름으로 되돌리기
+                                </Button>
+                              ) : null}
+                              <Button size="sm" type="submit" variant="primary">
+                                영역 이름 저장
+                              </Button>
+                            </div>
+                          </form>
+                        </details>
                         {isOpenArea && (saved === "detail" || saved === "detail-delete") ? (
                           <p className="rounded-control border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-700">
                             {saved === "detail"

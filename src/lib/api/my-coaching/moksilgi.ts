@@ -245,6 +245,20 @@ type AreaTable = {
     data: null;
     error: PostgrestErrorLike | null;
   }>;
+  update: (values: UpdateDto<"moksilgi_goal_areas">) => {
+    eq: (column: "id" | "plan_id", value: string) => {
+      eq: (column: "id" | "plan_id", value: string) => {
+        is: (column: "deleted_at", value: null) => {
+          select: (columns: "id") => {
+            maybeSingle: () => Promise<{
+              data: IdRow | null;
+              error: PostgrestErrorLike | null;
+            }>;
+          };
+        };
+      };
+    };
+  };
 };
 
 type DetailGoalTable = {
@@ -1133,6 +1147,119 @@ export async function deleteMyMoksilgiDetailGoal(
 
   await markPlanSelfUpdated({
     changeReason: "세부 목표 삭제",
+    plan,
+    profileId: context.profileId,
+    serviceClient: context.serviceClient,
+  });
+  return { ok: true, planId: plan.id };
+}
+
+// 목표 영역 이름·설명이 기본값(영적/지적/육체적/사회적)과 다르면 사용자가 직접 정한 영역이다.
+// 내부 area_key와 집계 기준은 그대로 두고 화면에 보이는 이름만 바꾼다.
+export function isCustomMoksilgiArea(
+  area: Pick<MoksilgiGoalArea, "area_key" | "area_title" | "area_subtitle">,
+): boolean {
+  const defaults = DEFAULT_AREAS.find((item) => item.area_key === area.area_key);
+
+  if (!defaults) {
+    return false;
+  }
+
+  return (
+    area.area_title !== defaults.area_title ||
+    (area.area_subtitle ?? "") !== defaults.area_subtitle
+  );
+}
+
+export async function saveMyMoksilgiAreaLabel(
+  formData: FormData,
+): Promise<SaveMoksilgiResult> {
+  const context = await getCurrentProfileContext();
+
+  if (!context.ok) {
+    return { ok: false, error: context.error };
+  }
+
+  const planId = normalizeString(formData.get("plan_id"));
+  const areaId = normalizeString(formData.get("area_id"));
+  const shouldReset = normalizeString(formData.get("reset")) === "1";
+
+  const { data: plan, error: planError } = await getOwnedPlan(
+    context.serviceClient,
+    context.profileId,
+  );
+
+  if (planError || !plan || plan.id !== planId || areaId.length === 0) {
+    return {
+      ok: false,
+      error: { code: "NOT_FOUND", message: "목실기 정보를 찾을 수 없습니다." },
+    };
+  }
+
+  const { data: areas, error: areasError } = await areaTable(context.serviceClient)
+    .select(AREA_SELECT)
+    .eq("plan_id", plan.id)
+    .is("deleted_at", null)
+    .order("sort_order", { ascending: true });
+
+  const area = (areas ?? []).find(
+    (item) => item.id === areaId && !HIDDEN_AREA_KEYS.has(item.area_key),
+  );
+  const defaults = area
+    ? DEFAULT_AREAS.find((item) => item.area_key === area.area_key)
+    : undefined;
+
+  if (areasError || !area || !defaults) {
+    return {
+      ok: false,
+      error: { code: "NOT_FOUND", message: "목표 영역을 찾을 수 없습니다." },
+    };
+  }
+
+  let nextTitle = defaults.area_title;
+  let nextSubtitle: string | null = defaults.area_subtitle;
+
+  if (!shouldReset) {
+    const title = requiredText(formData.get("area_title"), 40, "영역 이름");
+    const subtitle = nullableText(formData.get("area_subtitle"), 200, "영역 설명");
+
+    if (!title.ok) {
+      return { ok: false, error: { code: "VALIDATION_FAILED", message: title.message } };
+    }
+
+    if (!subtitle.ok) {
+      return { ok: false, error: { code: "VALIDATION_FAILED", message: subtitle.message } };
+    }
+
+    nextTitle = title.value;
+    nextSubtitle = subtitle.value;
+  }
+
+  if (area.area_title === nextTitle && (area.area_subtitle ?? null) === nextSubtitle) {
+    return { ok: true, planId: plan.id };
+  }
+
+  const { data: updatedArea, error } = await areaTable(context.serviceClient)
+    .update({
+      area_title: nextTitle,
+      area_subtitle: nextSubtitle,
+      updated_at: new Date().toISOString(),
+    })
+    .eq("id", area.id)
+    .eq("plan_id", plan.id)
+    .is("deleted_at", null)
+    .select("id")
+    .maybeSingle();
+
+  if (error || !updatedArea) {
+    return {
+      ok: false,
+      error: { code: "SAVE_FAILED", message: "목표 영역 이름을 저장할 수 없습니다." },
+    };
+  }
+
+  await markPlanSelfUpdated({
+    changeReason: shouldReset ? "목표 영역 이름 기본값 복원" : "목표 영역 이름 수정",
     plan,
     profileId: context.profileId,
     serviceClient: context.serviceClient,

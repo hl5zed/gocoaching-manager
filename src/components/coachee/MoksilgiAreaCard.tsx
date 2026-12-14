@@ -51,6 +51,7 @@ export function MoksilgiAreaCard({
   areaSubtitle,
   areaTitle,
   children,
+  customLabel = false,
   detailGoalCount,
   defaultOpen = false,
   trailing,
@@ -60,10 +61,15 @@ export function MoksilgiAreaCard({
   areaSubtitle: ReactNode;
   detailGoalCount: number;
   children: ReactNode;
+  /** 사용자가 영역 이름을 직접 정했으면 영적/지적 같은 기본 분류 배지 대신 중립 배지를 보인다. */
+  customLabel?: boolean;
   defaultOpen?: boolean;
   trailing?: ReactNode;
 }) {
-  const visual = AREA_VISUALS[areaKey] ?? DEFAULT_VISUAL;
+  const baseVisual = AREA_VISUALS[areaKey] ?? DEFAULT_VISUAL;
+  const visual: AreaVisual = customLabel
+    ? { ...baseVisual, icon: "📋", label: "직접 정한 영역", badgeTone: "neutral" }
+    : baseVisual;
 
   return (
     <details
