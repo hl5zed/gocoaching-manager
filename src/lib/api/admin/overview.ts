@@ -1,7 +1,11 @@
+import { cache } from "react";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { getAdminInvitations } from "@/lib/api/admin/invitations";
 import { getPendingSignupRequests } from "@/lib/api/admin/signup-requests";
-import { resolveAdminProfileScope } from "@/lib/auth/admin-scope";
+import {
+  resolveAdminProfileScope,
+  type AdminProfileScopeFilter,
+} from "@/lib/auth/admin-scope";
 import type { RequireAdminProfileResult } from "@/lib/auth/require-admin-profile";
 import { fetchAllByIdChunks, fetchAllPages } from "@/lib/supabase/fetch-in-chunks";
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
@@ -134,6 +138,47 @@ async function loadScopedProfileIds(
 
   return error ? null : data.map((row) => row.id);
 }
+
+type OverviewScope =
+  | {
+      ok: true;
+      scope: AdminProfileScopeFilter;
+      /** 범위 관리자 소속 회원 id. 전체·범위 없음 관리자는 null */
+      scopedProfileIds: string[] | null;
+    }
+  | { ok: false };
+
+/**
+ * 관리자 범위와 범위 안 회원 id를 읽는다.
+ * React cache로 감싸 같은 요청(같은 admin 객체) 안에서는 한 번만 계산하므로,
+ * 운영 지표와 최근 활동이 함께 불려도 범위 계산·회원 목록 조회가 중복되지 않는다.
+ * 요청이 끝나면 버려지므로 다른 요청·다른 관리자와 공유되지 않는다.
+ */
+const loadOverviewScope = cache(
+  async (admin: AuthorizedAdminProfile): Promise<OverviewScope> => {
+    const scope = await resolveAdminProfileScope(
+      admin.supabase,
+      admin.profile.id,
+      admin.roles,
+    );
+
+    if (scope.kind !== "scoped") {
+      return { ok: true, scope, scopedProfileIds: null };
+    }
+
+    const { client } = createSupabaseServiceClient();
+
+    if (!client) {
+      return { ok: false };
+    }
+
+    const scopedProfileIds = await loadScopedProfileIds(client, scope.orFilter);
+
+    return scopedProfileIds === null
+      ? { ok: false }
+      : { ok: true, scope, scopedProfileIds };
+  },
+);
 
 export type AdminOperationalMetrics = {
   newMembersLast7Days: number;
@@ -331,11 +376,13 @@ export async function getAdminOperationalMetrics(
     return { metrics: null, error: "지금 운영 지표를 불러올 수 없습니다." };
   }
 
-  const scope = await resolveAdminProfileScope(
-    admin.supabase,
-    admin.profile.id,
-    admin.roles,
-  );
+  const overviewScope = await loadOverviewScope(admin);
+
+  if (!overviewScope.ok) {
+    return { metrics: null, error: "지금 운영 지표를 불러올 수 없습니다." };
+  }
+
+  const { scope, scopedProfileIds } = overviewScope;
   const timezone = getEffectiveTimezone(null);
   const weekRange = getCurrentWeekRangeInTimezone(timezone);
   const emptyMetrics: AdminOperationalMetrics = {
@@ -364,16 +411,9 @@ export async function getAdminOperationalMetrics(
     .select("id", { count: "exact", head: true })
     .is("deleted_at", null)
     .gte("created_at", since);
-  let scopedProfileIds: string[] | null = null;
 
   if (scope.kind === "scoped") {
     newMembersQuery = newMembersQuery.or(scope.orFilter);
-
-    scopedProfileIds = await loadScopedProfileIds(client, scope.orFilter);
-
-    if (scopedProfileIds === null) {
-      return { metrics: null, error: "지금 운영 지표를 불러올 수 없습니다." };
-    }
   }
 
   const [newMembersResult, relationships] = await Promise.all([
@@ -531,11 +571,13 @@ export async function getAdminRecentActivity(
     return failure;
   }
 
-  const scope = await resolveAdminProfileScope(
-    admin.supabase,
-    admin.profile.id,
-    admin.roles,
-  );
+  const overviewScope = await loadOverviewScope(admin);
+
+  if (!overviewScope.ok) {
+    return failure;
+  }
+
+  const { scope, scopedProfileIds } = overviewScope;
 
   if (scope.kind === "none") {
     return { items: [], error: null };
@@ -547,16 +589,9 @@ export async function getAdminRecentActivity(
     .is("deleted_at", null)
     .order("created_at", { ascending: false })
     .limit(RECENT_ACTIVITY_PER_SOURCE);
-  let scopedProfileIds: string[] | null = null;
 
   if (scope.kind === "scoped") {
     recentMembersQuery = recentMembersQuery.or(scope.orFilter);
-
-    scopedProfileIds = await loadScopedProfileIds(client, scope.orFilter);
-
-    if (scopedProfileIds === null) {
-      return failure;
-    }
   }
 
   const [membersResult, invitationsResult, relationships] = await Promise.all([

@@ -59,11 +59,17 @@ export default async function AdminPage() {
     pendingTaskCounts,
     operationalMetrics,
     recentActivity,
+    announcements,
   ] = await Promise.all([
     getAdminUserRoleSummary(),
     getAdminPendingTaskCounts(admin),
     getAdminOperationalMetrics(admin),
     getAdminRecentActivity(admin),
+    // 공지는 다른 조회 결과가 필요 없으므로 함께 시작한다.
+    getActiveAnnouncementsForCurrentUser({
+      placement: "admin",
+      roles: admin.roles,
+    }),
   ]);
   const roleStats = [
     { role: "coachee", count: summary.coacheeCount },
@@ -76,10 +82,6 @@ export default async function AdminPage() {
     { role: "super_admin", count: summary.superAdminCount },
   ].filter((roleStat) => roleStat.count > 0);
   const canAccessSettings = admin.roles.includes("super_admin");
-  const announcements = await getActiveAnnouncementsForCurrentUser({
-    placement: "admin",
-    roles: admin.roles,
-  });
 
   return (
     <>
