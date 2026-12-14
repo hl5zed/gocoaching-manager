@@ -1,6 +1,7 @@
 import { getSession } from "@/lib/auth/getSession";
 import { getVerifiedProfileId } from "@/lib/auth/verified-identity";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { fetchAllPages } from "@/lib/supabase/fetch-in-chunks";
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
 import type {
   CoachingRelationshipStatus,
@@ -937,16 +938,19 @@ async function loadRelationshipsForScopes({
     return query;
   };
 
+  // Supabase는 한 번에 최대 1000행만 돌려주므로, 고유 칼럼(id)으로 정렬해 1000행씩 끝까지 읽는다.
   if (
     scopes.some(
       (scope) => scope.role === "super_admin" || scope.scope_type === "global",
     )
   ) {
-    const { data, error } = await buildQuery();
+    const { data, error } = await fetchAllPages<RelationshipRow>((from, to) =>
+      buildQuery().order("id", { ascending: true }).range(from, to),
+    );
 
     return {
-      data: (data ?? []) as RelationshipRow[],
-      error: error?.message ?? null,
+      data,
+      error: error ? (error.message ?? "코칭 관계를 불러오지 못했습니다.") : null,
     };
   }
 
@@ -967,27 +971,38 @@ async function loadRelationshipsForScopes({
       return { ids: [], error: null };
     }
 
-    const { data, error } = await client
-      .from("profiles")
-      .select("id")
-      .or(affiliationFilters.join(","))
-      .is("deleted_at", null);
+    const { data, error } = await fetchAllPages<{ id: string }>((from, to) =>
+      client
+        .from("profiles")
+        .select("id")
+        .or(affiliationFilters.join(","))
+        .is("deleted_at", null)
+        .order("id", { ascending: true })
+        .range(from, to),
+    );
 
     return {
-      ids: ((data ?? []) as Array<{ id: string }>).map((row) => row.id),
-      error: error?.message ?? null,
+      ids: data.map((row) => row.id),
+      error: error ? (error.message ?? "범위 회원을 불러오지 못했습니다.") : null,
     };
   };
 
   const [exactResult, profileIdsResult] = await Promise.all([
-    applyRelationshipScopeFilter(buildQuery(), scopes),
+    fetchAllPages<RelationshipRow>((from, to) =>
+      applyRelationshipScopeFilter(buildQuery(), scopes)
+        .order("id", { ascending: true })
+        .range(from, to),
+    ),
     loadInScopeProfileIds(),
   ]);
 
   if (exactResult.error || profileIdsResult.error) {
     return {
       data: [],
-      error: exactResult.error?.message ?? profileIdsResult.error,
+      error:
+        exactResult.error?.message ??
+        profileIdsResult.error ??
+        "코칭 관계를 불러오지 못했습니다.",
     };
   }
 
@@ -1007,24 +1022,30 @@ async function loadRelationshipsForScopes({
     chunks.map((chunk) => {
       const idList = chunk.join(",");
 
-      return buildQuery().or(
-        `coach_profile_id.in.(${idList}),coachee_profile_id.in.(${idList})`,
+      return fetchAllPages<RelationshipRow>((from, to) =>
+        buildQuery()
+          .or(`coach_profile_id.in.(${idList}),coachee_profile_id.in.(${idList})`)
+          .order("id", { ascending: true })
+          .range(from, to),
       );
     }),
   );
 
   const merged = new Map<string, RelationshipRow>();
 
-  for (const row of (exactResult.data ?? []) as RelationshipRow[]) {
+  for (const row of exactResult.data) {
     merged.set(row.id, row);
   }
 
   for (const result of chunkResults) {
     if (result.error) {
-      return { data: [], error: result.error.message };
+      return {
+        data: [],
+        error: result.error.message ?? "코칭 관계를 불러오지 못했습니다.",
+      };
     }
 
-    for (const row of (result.data ?? []) as RelationshipRow[]) {
+    for (const row of result.data) {
       merged.set(row.id, row);
     }
   }

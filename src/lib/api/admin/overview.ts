@@ -3,6 +3,7 @@ import { getAdminInvitations } from "@/lib/api/admin/invitations";
 import { getPendingSignupRequests } from "@/lib/api/admin/signup-requests";
 import { resolveAdminProfileScope } from "@/lib/auth/admin-scope";
 import type { RequireAdminProfileResult } from "@/lib/auth/require-admin-profile";
+import { fetchAllByIdChunks, fetchAllPages } from "@/lib/supabase/fetch-in-chunks";
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
 import {
   getCurrentMonthInTimezone,
@@ -109,10 +110,30 @@ export async function getAdminPendingTaskCounts(
 }
 
 const NEW_MEMBER_DAYS = 7;
-const SCOPED_PROFILE_LIMIT = 5000;
 const ID_CHUNK_SIZE = 150;
 
 type ServiceClient = SupabaseClient<Database>;
+
+/**
+ * 범위 관리자 소속 회원 id를 모두 읽는다.
+ * Supabase는 한 번에 최대 1000행만 돌려주므로 id 순으로 1000행씩 끝까지 나눠 읽는다.
+ */
+async function loadScopedProfileIds(
+  client: ServiceClient,
+  orFilter: string,
+): Promise<string[] | null> {
+  const { data, error } = await fetchAllPages<{ id: string }>((from, to) =>
+    client
+      .from("profiles")
+      .select("id")
+      .is("deleted_at", null)
+      .or(orFilter)
+      .order("id", { ascending: true })
+      .range(from, to),
+  );
+
+  return error ? null : data.map((row) => row.id);
+}
 
 export type AdminOperationalMetrics = {
   newMembersLast7Days: number;
@@ -155,6 +176,7 @@ async function loadActiveRelationships(
   client: ServiceClient,
   coacheeIds: string[] | null,
 ): Promise<RelationshipPair[] | null> {
+  // 페이지 경계에서 중복·누락이 없도록 고유 칼럼(id)으로 정렬해 1000행씩 읽는다.
   const baseQuery = () =>
     client
       .from("coaching_relationships")
@@ -162,22 +184,19 @@ async function loadActiveRelationships(
       .eq("status", "active")
       .is("deleted_at", null);
 
-  if (coacheeIds === null) {
-    const { data, error } = await baseQuery();
-    return error ? null : ((data ?? []) as RelationshipPair[]);
-  }
+  const { data, error } =
+    coacheeIds === null
+      ? await fetchAllPages<RelationshipPair>((from, to) =>
+          baseQuery().order("id", { ascending: true }).range(from, to),
+        )
+      : await fetchAllByIdChunks<RelationshipPair>(coacheeIds, (ids, from, to) =>
+          baseQuery()
+            .in("coachee_profile_id", ids)
+            .order("id", { ascending: true })
+            .range(from, to),
+        );
 
-  const results = await Promise.all(
-    chunk(coacheeIds, ID_CHUNK_SIZE).map((ids) =>
-      baseQuery().in("coachee_profile_id", ids),
-    ),
-  );
-
-  if (results.some((result) => result.error)) {
-    return null;
-  }
-
-  return results.flatMap((result) => (result.data ?? []) as RelationshipPair[]);
+  return error ? null : data;
 }
 
 type WeeklyLogSubmissionRow = {
@@ -192,34 +211,30 @@ async function loadSubmittedCoacheeIds(
   weekStart: string,
   weekEnd: string,
 ): Promise<Set<string> | null> {
-  if (coacheeIds.length === 0) {
-    return new Set();
-  }
-
   // 코치 대시보드와 같은 기준: 이번 주와 겹치는 기록 중 제출된 것
-  const results = await Promise.all(
-    chunk(coacheeIds, ID_CHUNK_SIZE).map((ids) =>
+  const { data, error } = await fetchAllByIdChunks<WeeklyLogSubmissionRow>(
+    coacheeIds,
+    (ids, from, to) =>
       client
         .from("weekly_logs")
         .select("coachee_profile_id, status, submitted_at")
         .in("coachee_profile_id", ids)
         .lte("week_start", weekEnd)
         .gte("week_end", weekStart)
-        .is("deleted_at", null),
-    ),
+        .is("deleted_at", null)
+        .order("id", { ascending: true })
+        .range(from, to),
   );
 
-  if (results.some((result) => result.error)) {
+  if (error) {
     return null;
   }
 
   const submitted = new Set<string>();
 
-  for (const result of results) {
-    for (const row of (result.data ?? []) as WeeklyLogSubmissionRow[]) {
-      if (row.status === "submitted" || row.submitted_at) {
-        submitted.add(row.coachee_profile_id);
-      }
+  for (const row of data) {
+    if (row.status === "submitted" || row.submitted_at) {
+      submitted.add(row.coachee_profile_id);
     }
   }
 
@@ -232,20 +247,19 @@ type PersonalRecordSubmissionRow = {
   submitted_at: string | null;
 };
 
-function collectSubmittedProfileIds(
-  results: Array<{ data: unknown; error: unknown }>,
-): Set<string> | null {
-  if (results.some((result) => result.error)) {
+function collectSubmittedProfileIds(result: {
+  data: PersonalRecordSubmissionRow[];
+  error: unknown;
+}): Set<string> | null {
+  if (result.error) {
     return null;
   }
 
   const submitted = new Set<string>();
 
-  for (const result of results) {
-    for (const row of (result.data ?? []) as PersonalRecordSubmissionRow[]) {
-      if (row.status === "submitted" || row.submitted_at) {
-        submitted.add(row.profile_id);
-      }
+  for (const row of result.data) {
+    if (row.status === "submitted" || row.submitted_at) {
+      submitted.add(row.profile_id);
     }
   }
 
@@ -259,12 +273,9 @@ async function loadDailySubmittedProfileIds(
   weekStart: string,
   weekEnd: string,
 ): Promise<Set<string> | null> {
-  if (coacheeIds.length === 0) {
-    return new Set();
-  }
-
-  const results = await Promise.all(
-    chunk(coacheeIds, ID_CHUNK_SIZE).map((ids) =>
+  const result = await fetchAllByIdChunks<PersonalRecordSubmissionRow>(
+    coacheeIds,
+    (ids, from, to) =>
       client
         .from("daily_records")
         .select("profile_id, status, submitted_at")
@@ -273,11 +284,12 @@ async function loadDailySubmittedProfileIds(
         .eq("visibility", "coach")
         .gte("record_date", weekStart)
         .lte("record_date", weekEnd)
-        .is("deleted_at", null),
-    ),
+        .is("deleted_at", null)
+        .order("id", { ascending: true })
+        .range(from, to),
   );
 
-  return collectSubmittedProfileIds(results);
+  return collectSubmittedProfileIds(result);
 }
 
 async function loadMonthlySubmittedProfileIds(
@@ -286,12 +298,9 @@ async function loadMonthlySubmittedProfileIds(
   year: number,
   month: number,
 ): Promise<Set<string> | null> {
-  if (coacheeIds.length === 0) {
-    return new Set();
-  }
-
-  const results = await Promise.all(
-    chunk(coacheeIds, ID_CHUNK_SIZE).map((ids) =>
+  const result = await fetchAllByIdChunks<PersonalRecordSubmissionRow>(
+    coacheeIds,
+    (ids, from, to) =>
       client
         .from("monthly_reflections")
         .select("profile_id, status, submitted_at")
@@ -300,11 +309,12 @@ async function loadMonthlySubmittedProfileIds(
         .eq("visibility", "coach")
         .eq("year", year)
         .eq("month", month)
-        .is("deleted_at", null),
-    ),
+        .is("deleted_at", null)
+        .order("id", { ascending: true })
+        .range(from, to),
   );
 
-  return collectSubmittedProfileIds(results);
+  return collectSubmittedProfileIds(result);
 }
 
 /**
@@ -359,20 +369,11 @@ export async function getAdminOperationalMetrics(
   if (scope.kind === "scoped") {
     newMembersQuery = newMembersQuery.or(scope.orFilter);
 
-    const { data, error } = await client
-      .from("profiles")
-      .select("id")
-      .is("deleted_at", null)
-      .or(scope.orFilter)
-      .range(0, SCOPED_PROFILE_LIMIT - 1);
+    scopedProfileIds = await loadScopedProfileIds(client, scope.orFilter);
 
-    if (error) {
+    if (scopedProfileIds === null) {
       return { metrics: null, error: "지금 운영 지표를 불러올 수 없습니다." };
     }
-
-    scopedProfileIds = ((data ?? []) as Array<{ id: string }>).map(
-      (row) => row.id,
-    );
   }
 
   const [newMembersResult, relationships] = await Promise.all([
@@ -551,20 +552,11 @@ export async function getAdminRecentActivity(
   if (scope.kind === "scoped") {
     recentMembersQuery = recentMembersQuery.or(scope.orFilter);
 
-    const { data, error } = await client
-      .from("profiles")
-      .select("id")
-      .is("deleted_at", null)
-      .or(scope.orFilter)
-      .range(0, SCOPED_PROFILE_LIMIT - 1);
+    scopedProfileIds = await loadScopedProfileIds(client, scope.orFilter);
 
-    if (error) {
+    if (scopedProfileIds === null) {
       return failure;
     }
-
-    scopedProfileIds = ((data ?? []) as Array<{ id: string }>).map(
-      (row) => row.id,
-    );
   }
 
   const [membersResult, invitationsResult, relationships] = await Promise.all([
