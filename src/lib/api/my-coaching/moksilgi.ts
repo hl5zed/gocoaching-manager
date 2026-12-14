@@ -441,7 +441,31 @@ type AreaStateTable = {
       };
     };
   };
+  // 여러 영역을 한 문장(INSERT ... ON CONFLICT (id) DO UPDATE)으로 함께 저장한다.
+  // 한 문장이므로 전부 반영되거나 하나도 반영되지 않는다.
+  upsert: (
+    values: Array<AreaStateUpsertRow>,
+    options: { onConflict: "id" },
+  ) => {
+    select: (columns: "id") => Promise<{
+      data: IdRow[] | null;
+      error: PostgrestErrorLike | null;
+    }>;
+  };
 };
+
+// 모든 행이 같은 칼럼을 갖도록 고정한다(빠진 칼럼이 NULL로 채워지는 일을 막는다).
+type AreaStateUpsertRow = Pick<
+  Tables<"moksilgi_goal_areas">,
+  | "id"
+  | "plan_id"
+  | "area_key"
+  | "area_title"
+  | "area_subtitle"
+  | "sort_order"
+  | "deleted_at"
+  | "updated_at"
+>;
 
 function areaStateTable(client: ServiceSupabaseClient) {
   return client.from("moksilgi_goal_areas") as unknown as AreaStateTable;
@@ -1510,7 +1534,8 @@ export async function applyMyMoksilgiAreaTemplate(
   }
 
   const now = new Date().toISOString();
-  let changedCount = 0;
+  // 바뀌는 영역을 먼저 모두 모은 뒤 한 번에 저장한다(중간 실패로 일부 칸만 바뀌지 않도록).
+  const changedRows: AreaStateUpsertRow[] = [];
 
   for (const [index, slot] of loaded.slots.entries()) {
     const defaults = DEFAULT_AREAS[index];
@@ -1546,29 +1571,42 @@ export async function applyMyMoksilgiAreaTemplate(
       continue;
     }
 
-    const { data: updatedArea, error } = await areaStateTable(context.serviceClient)
-      .update({
-        area_title: nextTitle,
-        area_subtitle: nextSubtitle,
-        deleted_at: nextDeletedAt,
-        updated_at: now,
-      })
-      .eq("id", current.id)
-      .eq("plan_id", plan.id)
-      .select("id")
-      .maybeSingle();
+    changedRows.push({
+      id: current.id,
+      plan_id: plan.id,
+      area_key: current.area_key,
+      area_title: nextTitle,
+      area_subtitle: nextSubtitle,
+      sort_order: current.sort_order,
+      deleted_at: nextDeletedAt,
+      updated_at: now,
+    });
+  }
 
-    if (error || !updatedArea) {
+  if (changedRows.length > 0) {
+    const { data: savedRows, error } = await areaStateTable(context.serviceClient)
+      .upsert(changedRows, { onConflict: "id" })
+      .select("id");
+
+    if (error || (savedRows ?? []).length !== changedRows.length) {
+      console.error("[MOKSILGI_AREA_TEMPLATE_APPLY_FAILED]", {
+        planId: plan.id,
+        expected: changedRows.length,
+        saved: savedRows?.length ?? 0,
+        error,
+      });
       return {
         ok: false,
-        error: { code: "SAVE_FAILED", message: "영역 양식을 적용하지 못했습니다." },
+        error: {
+          code: "SAVE_FAILED",
+          // 오류가 나면 한 문장 전체가 취소되어 아무 칸도 바뀌지 않는다.
+          message: error
+            ? "영역 양식을 적용하지 못했습니다. 아무 칸도 바뀌지 않았으니 다시 시도해 주세요."
+            : "영역 양식을 적용하지 못했습니다. 화면을 새로고침해 결과를 확인해 주세요.",
+        },
       };
     }
 
-    changedCount += 1;
-  }
-
-  if (changedCount > 0) {
     await markPlanSelfUpdated({
       changeReason: `목표 영역 양식 적용: ${template.name}`,
       plan,
