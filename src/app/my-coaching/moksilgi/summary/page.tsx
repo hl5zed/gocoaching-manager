@@ -11,7 +11,9 @@ import {
   type MoksilgiPeriodAreaRates,
   type MoksilgiPeriodSummaryRow,
   type MoksilgiPersonalSummaryRow,
+  type MoksilgiSummaryAreaLabel,
 } from "@/lib/api/my-coaching/moksilgi-summary";
+import { isCustomMoksilgiArea } from "@/lib/api/my-coaching/moksilgi";
 import {
   buildMoksilgiPeriodMonths,
   calculateMoksilgiElapsedMonths,
@@ -93,6 +95,17 @@ type GoalRates = Pick<
   "spiritual_rate" | "intellectual_rate" | "physical_rate" | "social_rate"
 >;
 
+const DEFAULT_SHORT_AREA_LABELS = ["영적", "지적", "육체", "사회"] as const;
+const SHORT_LABEL_AREA_KEYS = ["spiritual", "intellectual", "physical", "social"] as const;
+
+// 사용자가 영역 이름을 직접 정했으면 그 이름을, 아니면 기존 짧은 이름을 쓴다(표시 전용).
+function shortAreaLabels(areaLabels: MoksilgiSummaryAreaLabel[]): string[] {
+  return SHORT_LABEL_AREA_KEYS.map((key, index) => {
+    const area = areaLabels.find((item) => item.area_key === key);
+    return area && isCustomMoksilgiArea(area) ? area.area_title : DEFAULT_SHORT_AREA_LABELS[index];
+  });
+}
+
 function getGoalValues(row: GoalRates): [number, number, number, number] {
   return [
     typeof row.spiritual_rate === "number" ? row.spiritual_rate : 0,
@@ -102,14 +115,20 @@ function getGoalValues(row: GoalRates): [number, number, number, number] {
   ];
 }
 
-function GoalBars({ row }: { row: GoalRates }) {
+function GoalBars({
+  labels = DEFAULT_SHORT_AREA_LABELS,
+  row,
+}: {
+  labels?: readonly string[];
+  row: GoalRates;
+}) {
   const values = getGoalValues(row);
   return (
     <div className="print-goal-bars flex flex-col gap-2">
       {GOAL_LABELS.map((label, i) => (
         <div className="flex items-center gap-2" key={label}>
-          <span className="w-14 shrink-0 text-xs text-ink-muted">
-            {label.replace(/^목표\d: /, "")}
+          <span className="w-14 shrink-0 break-keep text-xs text-ink-muted" title={labels[i]}>
+            {labels[i] ?? label.replace(/^목표\d: /, "")}
           </span>
           <div className="h-2 flex-1 overflow-hidden rounded-full bg-surface-sunken">
             <div
@@ -158,11 +177,13 @@ function StatCard({
 }
 
 function HeroCard({
+  areaLabels,
   currentMonth,
   rows,
   totalRate,
   year,
 }: {
+  areaLabels?: readonly string[];
   currentMonth: number | null;
   rows: MoksilgiPersonalSummaryRow[];
   totalRate: number | null | undefined;
@@ -209,7 +230,7 @@ function HeroCard({
       {current ? (
         <div className="mt-4 border-t border-line-soft pt-4">
           <p className="mb-2 text-xs font-medium text-ink-muted">목표별 현재 달성률</p>
-          <GoalBars row={current} />
+          <GoalBars labels={areaLabels} row={current} />
         </div>
       ) : null}
     </section>
@@ -268,11 +289,13 @@ function SummaryRow({
 }
 
 function AchievementTable({
+  areaLabels,
   cumulativeRow,
   currentMonth,
   durationMonths,
   rows,
 }: {
+  areaLabels?: readonly string[];
   cumulativeRow: MoksilgiPersonalSummaryRow;
   currentMonth: number | null;
   durationMonths: number;
@@ -292,10 +315,11 @@ function AchievementTable({
           <thead>
             <tr className="bg-surface-sunken text-xs text-ink-muted">
               <th className="px-3 py-2 text-left font-medium">월</th>
-              <th className="px-3 py-2 text-right font-medium">영적</th>
-              <th className="px-3 py-2 text-right font-medium">지적</th>
-              <th className="px-3 py-2 text-right font-medium">육체</th>
-              <th className="px-3 py-2 text-right font-medium">사회</th>
+              {(areaLabels ?? DEFAULT_SHORT_AREA_LABELS).map((label, index) => (
+                <th className="px-3 py-2 text-right font-medium" key={`${index}-${label}`}>
+                  {label}
+                </th>
+              ))}
               <th className="px-3 py-2 text-right font-medium">종합</th>
               <th className="px-3 py-2 text-right font-medium">현재 달성률</th>
             </tr>
@@ -350,6 +374,7 @@ function rowPaceRate(row: MoksilgiPeriodSummaryRow, totalMonths: number) {
 }
 
 function PeriodHeroCard({
+  areaLabels,
   currentRow,
   elapsedMonths,
   elapsedRate,
@@ -358,6 +383,7 @@ function PeriodHeroCard({
   totalMonths,
   totalRate,
 }: {
+  areaLabels?: readonly string[];
   currentRow: MoksilgiPeriodSummaryRow | null;
   elapsedMonths: number;
   elapsedRate: number;
@@ -393,7 +419,7 @@ function PeriodHeroCard({
       {currentRow ? (
         <div className="mt-4 border-t border-line-soft pt-4">
           <p className="mb-2 text-xs font-medium text-ink-muted">이번 달 목표별 성취률</p>
-          <GoalBars row={currentRow} />
+          <GoalBars labels={areaLabels} row={currentRow} />
         </div>
       ) : null}
     </section>
@@ -401,6 +427,7 @@ function PeriodHeroCard({
 }
 
 function PeriodAchievementTable({
+  areaLabels,
   cumulativeAreaRates,
   cumulativeOverall,
   cumulativeTotalRate,
@@ -409,6 +436,7 @@ function PeriodAchievementTable({
   paceRate,
   rows,
 }: {
+  areaLabels?: readonly string[];
   cumulativeAreaRates: MoksilgiPeriodAreaRates;
   cumulativeOverall: number;
   cumulativeTotalRate: number;
@@ -433,10 +461,11 @@ function PeriodAchievementTable({
           <thead>
             <tr className="bg-surface-sunken text-xs text-ink-muted">
               <th className="px-3 py-2 text-left font-medium">월</th>
-              <th className="px-3 py-2 text-right font-medium">영적</th>
-              <th className="px-3 py-2 text-right font-medium">지적</th>
-              <th className="px-3 py-2 text-right font-medium">육체</th>
-              <th className="px-3 py-2 text-right font-medium">사회</th>
+              {(areaLabels ?? DEFAULT_SHORT_AREA_LABELS).map((label, index) => (
+                <th className="px-3 py-2 text-right font-medium" key={`${index}-${label}`}>
+                  {label}
+                </th>
+              ))}
               <th className="px-3 py-2 text-right font-medium">1~4 종합</th>
               <th className="px-3 py-2 text-right font-medium">평균</th>
               <th className="px-3 py-2 text-right font-medium">누적</th>
@@ -599,6 +628,7 @@ export default async function MoksilgiSummaryPage({
       plan,
       rows,
     } = periodResult.data;
+    const periodAreaLabels = shortAreaLabels(periodResult.data.areaLabels);
     const totalMonths = periodMonths.length;
     const elapsedMonths = calculateMoksilgiElapsedMonths(periodMonths, today);
     const elapsedRate = calculateMoksilgiElapsedRate(elapsedMonths, totalMonths);
@@ -676,6 +706,7 @@ export default async function MoksilgiSummaryPage({
             ) : null}
 
             <PeriodHeroCard
+              areaLabels={periodAreaLabels}
               currentRow={currentRow}
               elapsedMonths={elapsedMonths}
               elapsedRate={elapsedRate}
@@ -686,6 +717,7 @@ export default async function MoksilgiSummaryPage({
             />
 
             <PeriodAchievementTable
+              areaLabels={periodAreaLabels}
               cumulativeAreaRates={cumulativeAreaRates}
               cumulativeOverall={cumulativeOverall}
               cumulativeTotalRate={cumulativeTotalRate}
@@ -815,6 +847,7 @@ export default async function MoksilgiSummaryPage({
             ) : null}
 
             <HeroCard
+              areaLabels={shortAreaLabels(result.data.areaLabels)}
               currentMonth={currentMonthForYear}
               rows={result.data.rows}
               totalRate={result.data.cumulativeRow.overallRate}
@@ -822,6 +855,7 @@ export default async function MoksilgiSummaryPage({
             />
 
             <AchievementTable
+              areaLabels={shortAreaLabels(result.data.areaLabels)}
               cumulativeRow={result.data.cumulativeRow}
               currentMonth={currentMonthForYear}
               durationMonths={result.data.durationMonths}

@@ -12,6 +12,7 @@ import {
 import { getMyCoachingMe } from "@/lib/api/my-coaching/me";
 import {
   getMyMoksilgi,
+  isCustomMoksilgiArea,
   type MoksilgiCoreValue,
   type MoksilgiDetailGoal,
   type MoksilgiGoalArea,
@@ -148,6 +149,17 @@ function goalsExist({
   hasSummaryData: boolean;
 }) {
   return goals.length > 0 || hasMoksilgiPlan || detailGoals.length > 0 || hasSummaryData;
+}
+
+const DEFAULT_TABLE_AREA_LABELS = ["영적 성장", "지적 성장", "육체적 성장", "사회적 성장"] as const;
+const TABLE_AREA_KEYS = ["spiritual", "intellectual", "physical", "social"] as const;
+
+// 표 머리글용 영역 이름: 사용자가 직접 정한 이름이 있으면 그 이름을 쓴다(표시 전용).
+function tableAreaLabels(areas: MoksilgiGoalArea[]): string[] {
+  return TABLE_AREA_KEYS.map((key, index) => {
+    const area = areas.find((item) => item.area_key === key);
+    return area && isCustomMoksilgiArea(area) ? area.area_title : DEFAULT_TABLE_AREA_LABELS[index];
+  });
 }
 
 function areaTitle(area: MoksilgiGoalArea) {
@@ -406,12 +418,14 @@ function MoksilgiSection({
 }
 
 function SummaryTable({
+  areaLabels,
   cumulativeRow,
   durationMonths,
   hasSummaryData,
   rows,
   year,
 }: {
+  areaLabels?: readonly string[];
   cumulativeRow: MoksilgiPersonalSummaryRow;
   durationMonths: number;
   hasSummaryData: boolean;
@@ -433,10 +447,11 @@ function SummaryTable({
             <thead>
               <tr className="border-b border-line-base bg-surface-sunken">
                 <th className="px-3 py-2">월</th>
-                <th className="px-3 py-2">영적 성장</th>
-                <th className="px-3 py-2">지적 성장</th>
-                <th className="px-3 py-2">육체적 성장</th>
-                <th className="px-3 py-2">사회적 성장</th>
+                {(areaLabels ?? DEFAULT_TABLE_AREA_LABELS).map((label, index) => (
+                  <th className="px-3 py-2" key={`${index}-${label}`}>
+                    {label}
+                  </th>
+                ))}
                 <th className="px-3 py-2">현재 달성률</th>
               </tr>
             </thead>
@@ -482,6 +497,7 @@ function formatOptionalPercent(value: number | null | undefined) {
 
 /** 기획안 기간 기준 월간 진행 — 개인 성취표(/my-coaching/moksilgi/summary)와 같은 계산 */
 function PeriodSummaryTable({
+  areaLabels,
   cumulativeAreaRates,
   cumulativeOverall,
   cumulativeTotalRate,
@@ -489,6 +505,7 @@ function PeriodSummaryTable({
   progress,
   rows,
 }: {
+  areaLabels?: readonly string[];
   cumulativeAreaRates: MoksilgiPeriodAreaRates;
   cumulativeOverall: number;
   cumulativeTotalRate: number;
@@ -513,10 +530,11 @@ function PeriodSummaryTable({
             <thead>
               <tr className="border-b border-line-base bg-surface-sunken">
                 <th className="px-3 py-2">월</th>
-                <th className="px-3 py-2">영적 성장</th>
-                <th className="px-3 py-2">지적 성장</th>
-                <th className="px-3 py-2">육체적 성장</th>
-                <th className="px-3 py-2">사회적 성장</th>
+                {(areaLabels ?? DEFAULT_TABLE_AREA_LABELS).map((label, index) => (
+                  <th className="px-3 py-2" key={`${index}-${label}`}>
+                    {label}
+                  </th>
+                ))}
                 <th className="px-3 py-2">1~4 종합</th>
                 <th className="px-3 py-2">평균</th>
                 <th className="px-3 py-2">누적</th>
@@ -810,6 +828,7 @@ export default async function CoacheeReportPage() {
 
         {periodSummary && periodProgress ? (
           <PeriodSummaryTable
+            areaLabels={tableAreaLabels(areas)}
             cumulativeAreaRates={periodSummary.cumulativeAreaRates}
             cumulativeOverall={periodSummary.cumulativeOverall}
             cumulativeTotalRate={periodSummary.cumulativeTotalRate}
@@ -819,6 +838,7 @@ export default async function CoacheeReportPage() {
           />
         ) : cumulativeRow ? (
           <SummaryTable
+            areaLabels={tableAreaLabels(areas)}
             cumulativeRow={cumulativeRow}
             durationMonths={summaryDurationMonths}
             hasSummaryData={hasSummaryData}

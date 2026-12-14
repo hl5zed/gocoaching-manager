@@ -9,6 +9,7 @@ import { getMyCoachingMe } from "@/lib/api/my-coaching/me";
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
 import { resolveTimezoneFallback } from "@/lib/timezone";
 import { buildMonthlyViewSummary } from "@/lib/coaching/monthly-view";
+import { isCustomMoksilgiArea } from "@/lib/api/my-coaching/moksilgi";
 import type { Tables } from "@/types/database";
 
 
@@ -25,6 +26,10 @@ type SummaryRow = Pick<
 >;
 type OrganizationTimezoneRow = Pick<Tables<"organizations">, "default_timezone">;
 type RecordRow = Pick<Tables<"moksilgi_monthly_records">, "detail_goal_id" | "daily_checks_json">;
+type AreaLabelRow = Pick<
+  Tables<"moksilgi_goal_areas">,
+  "area_key" | "area_title" | "area_subtitle" | "sort_order"
+>;
 
 const AREA_LABEL: Record<"spiritual" | "intellectual" | "physical" | "social", string> = {
   spiritual: "영적",
@@ -192,9 +197,10 @@ export default async function MyCoachingMonthlyReportPage({
 
   let summary: SummaryRow | null = null;
   let records: RecordRow[] = [];
+  let areaRows: AreaLabelRow[] = [];
 
   if (planId) {
-    const [summaryResult, recordsResult] = await Promise.all([
+    const [summaryResult, recordsResult, areasResult] = await Promise.all([
       serviceClient
         .from("moksilgi_monthly_summaries")
         .select(
@@ -214,10 +220,24 @@ export default async function MyCoachingMonthlyReportPage({
         .eq("year", year)
         .eq("month", month)
         .is("deleted_at", null),
+      // 화면 표시용 영역 이름(사용자가 직접 정한 이름). 실행률 계산에는 쓰지 않는다.
+      serviceClient
+        .from("moksilgi_goal_areas")
+        .select("area_key, area_title, area_subtitle, sort_order")
+        .eq("plan_id", planId)
+        .is("deleted_at", null),
     ]);
 
     summary = (summaryResult.data as SummaryRow | null) ?? null;
     records = (recordsResult.data ?? []) as RecordRow[];
+    areaRows = (areasResult.data ?? []) as AreaLabelRow[];
+  }
+
+  const areaLabel = { ...AREA_LABEL };
+  for (const area of areaRows) {
+    if (area.area_key !== "other" && isCustomMoksilgiArea(area)) {
+      areaLabel[area.area_key] = area.area_title;
+    }
   }
 
   const rates = {
@@ -282,7 +302,7 @@ export default async function MyCoachingMonthlyReportPage({
             {(Object.entries(rates) as Array<[keyof typeof rates, number]>).map(([key, rate]) => (
               <ProgressBar
                 key={key}
-                label={AREA_LABEL[key]}
+                label={areaLabel[key]}
                 showValue
                 value={rate}
               />
@@ -320,11 +340,11 @@ export default async function MyCoachingMonthlyReportPage({
             </p>
             <p>
               가장 꾸준한 영역:{" "}
-              <span className="font-semibold">{AREA_LABEL[monthlyView.bestAreaKey]}</span>
+              <span className="font-semibold">{areaLabel[monthlyView.bestAreaKey]}</span>
             </p>
             <p>
               보완 필요 영역:{" "}
-              <span className="font-semibold">{AREA_LABEL[monthlyView.weakestAreaKey]}</span>
+              <span className="font-semibold">{areaLabel[monthlyView.weakestAreaKey]}</span>
             </p>
           </CardContent>
         </Card>

@@ -49,11 +49,29 @@ type SummaryRow = Pick<
   | "total_rate"
   | "average_rate"
 >;
-type DetailGoalAreaRow = Pick<Tables<"moksilgi_goal_areas">, "id" | "area_key"> & {
+type DetailGoalAreaRow = Pick<
+  Tables<"moksilgi_goal_areas">,
+  "id" | "area_key" | "area_title" | "area_subtitle" | "sort_order"
+> & {
   moksilgi_detail_goals: Array<
     Pick<Tables<"moksilgi_detail_goals">, "id" | "measurement_type" | "annual_target">
   >;
 };
+/** 화면 표시용 영역 이름(사용자가 직접 정한 이름 포함). 계산에는 쓰지 않는다. */
+export type MoksilgiSummaryAreaLabel = Pick<
+  Tables<"moksilgi_goal_areas">,
+  "area_key" | "area_title" | "area_subtitle" | "sort_order"
+>;
+
+function toAreaLabels(areas: DetailGoalAreaRow[]): MoksilgiSummaryAreaLabel[] {
+  return areas.map((area) => ({
+    area_key: area.area_key,
+    area_title: area.area_title,
+    area_subtitle: area.area_subtitle,
+    sort_order: area.sort_order,
+  }));
+}
+
 type MonthlyRecordRateRow = Pick<
   Tables<"moksilgi_monthly_records">,
   "detail_goal_id" | "month" | "achievement_rate" | "actual_value"
@@ -71,6 +89,7 @@ export type MoksilgiPersonalSummaryResult =
       ok: true;
       data: {
         plan: PlanRow | null;
+        areaLabels: MoksilgiSummaryAreaLabel[];
         rows: MoksilgiPersonalSummaryRow[];
         cumulativeRow: MoksilgiPersonalSummaryRow;
         totalAchievementRate: number;
@@ -211,6 +230,7 @@ export async function getMyMoksilgiSummary(
       ok: true,
       data: {
         plan: null,
+        areaLabels: [],
         rows,
         cumulativeRow,
         totalAchievementRate: 0,
@@ -232,7 +252,9 @@ export async function getMyMoksilgiSummary(
       .order("month", { ascending: true }),
     context.serviceClient
       .from("moksilgi_goal_areas")
-      .select("id, area_key, moksilgi_detail_goals!inner(id, measurement_type, annual_target)")
+      .select(
+        "id, area_key, area_title, area_subtitle, sort_order, moksilgi_detail_goals!inner(id, measurement_type, annual_target)",
+      )
       .eq("plan_id", ownedPlan.id)
       // "기타"(other) 영역은 리포트 집계에서 제외한다. DB 값은 그대로 유지한다.
       .neq("area_key", "other")
@@ -328,6 +350,7 @@ export async function getMyMoksilgiSummary(
     ok: true,
     data: {
       plan: ownedPlan,
+      areaLabels: toAreaLabels(areas),
       rows,
       cumulativeRow,
       totalAchievementRate: cumulativeRow.average_rate,
@@ -365,6 +388,7 @@ export type MoksilgiPeriodSummaryResult =
       ok: true;
       data: {
         plan: PlanRow | null;
+        areaLabels: MoksilgiSummaryAreaLabel[];
         /** 기간이 없거나 잘못된 경우 빈 배열 — 호출부는 연도 기준 보기로 대체한다 */
         periodMonths: MoksilgiPeriodMonth[];
         rows: MoksilgiExcelPeriodSummaryRow[];
@@ -412,6 +436,7 @@ export async function getMyMoksilgiPeriodSummary(options?: {
       ok: true,
       data: {
         plan: ownedPlan,
+        areaLabels: [],
         periodMonths: [],
         rows: [],
         cumulativeAreaRates: EMPTY_MOKSILGI_PERIOD_AREA_RATES,
@@ -429,7 +454,9 @@ export async function getMyMoksilgiPeriodSummary(options?: {
   const [areasResult, recordsResult] = await Promise.all([
     context.serviceClient
       .from("moksilgi_goal_areas")
-      .select("id, area_key, moksilgi_detail_goals!inner(id, measurement_type, annual_target)")
+      .select(
+        "id, area_key, area_title, area_subtitle, sort_order, moksilgi_detail_goals!inner(id, measurement_type, annual_target)",
+      )
       .eq("plan_id", ownedPlan.id)
       // "기타"(other) 영역은 리포트 집계에서 제외한다. DB 값은 그대로 유지한다.
       .neq("area_key", "other")
@@ -490,6 +517,7 @@ export async function getMyMoksilgiPeriodSummary(options?: {
     ok: true,
     data: {
       plan: ownedPlan,
+      areaLabels: toAreaLabels(areas),
       periodMonths,
       rows,
       cumulativeAreaRates: {
