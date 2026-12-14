@@ -599,6 +599,7 @@ type PlansDbPrefilters = Awaited<ReturnType<typeof buildDbPrefilters>>;
 
 type PlansFilterableQuery = {
   in: (column: string, values: string[]) => PlansFilterableQuery;
+  neq: (column: string, value: string) => PlansFilterableQuery;
   ilike: (column: string, pattern: string) => PlansFilterableQuery;
   or: (filters: string) => PlansFilterableQuery;
 };
@@ -615,7 +616,8 @@ function applyMoksilgiPlansFiltersToQuery<T extends PlansFilterableQuery>(
     searchPattern: string | null;
   },
 ): T {
-  let q: PlansFilterableQuery = plansQuery;
+  // 보관(archived)된 기획안은 진행현황에서 뺀다. 같은 회원의 예전 기획안이 두 번째 줄로 나오지 않게 한다.
+  let q: PlansFilterableQuery = plansQuery.neq("status", "archived");
 
   if (options.accessibleProfileIds) {
     q = q.in("profile_id", options.accessibleProfileIds);
@@ -1754,8 +1756,16 @@ export async function getCoachMakerMoksilgiProgress(
   const tableRows = requestedPagination.isPaginated
     ? tableFilteredRows.map((row, index) => ({ ...row, index: index + 1 }))
     : buildTableRows(printRows, pagination);
-  const rowsByProfileId = new Map(tableRows.map((row) => [row.profile_id, row]));
-  const printRowsByProfileId = new Map(printRows.map((row) => [row.profile_id, row]));
+  // 행은 기획안 updated_at 최신순이다. 같은 회원의 기획안이 여럿이면 가장 최근 것(첫 행)을 관계 보기에 쓴다.
+  const firstRowByProfileId = (rows: CoachMakerMoksilgiProgressRow[]) => {
+    const byProfileId = new Map<string, CoachMakerMoksilgiProgressRow>();
+    for (const row of rows) {
+      if (!byProfileId.has(row.profile_id)) byProfileId.set(row.profile_id, row);
+    }
+    return byProfileId;
+  };
+  const rowsByProfileId = firstRowByProfileId(tableRows);
+  const printRowsByProfileId = firstRowByProfileId(printRows);
   const relationshipRows = buildRelationshipProgressRows({
     profilesById: profileById,
     relationships: activeRelationships,
