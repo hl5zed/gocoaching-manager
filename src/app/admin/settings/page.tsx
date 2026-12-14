@@ -53,6 +53,16 @@ const settingCards = [
     statusTone: "success" as const,
     title: "소속 선택값 관리",
   },
+  {
+    applyInfo:
+      "코치이 목실기 작성 화면에서 목표 영역 이름을 한 번에 바꾸는 양식으로 사용됩니다(코치이 선택 기능은 다음 단계).",
+    description:
+      "목회코칭처럼 자체 영역을 쓰는 과정을 위해 목표 1~4 영역 이름 묶음을 만들고 관리합니다.",
+    href: "/admin/settings/moksilgi-templates",
+    status: "준비 중",
+    statusTone: "warning" as const,
+    title: "목실기 영역 양식",
+  },
 ];
 
 const systemSettingSections = [
