@@ -1,9 +1,9 @@
 import type {
-  ChurchStat,
   CoachingGenealogyData,
   CountryStat,
   GenealogyNode,
   GenerationStat,
+  MapMarker,
 } from "@/lib/api/admin/coaching-genealogy";
 
 type GenealogyStatsPanelProps = {
@@ -125,11 +125,11 @@ function CountrySummary({ country }: { country: CountryStat }) {
   );
 }
 
-function ChurchSummary({ church }: { church: ChurchStat }) {
+function ChurchSummary({ church }: { church: MapMarker }) {
   return (
     <div className="rounded-md border border-line-base bg-surface-app p-3">
       <div className="flex items-start justify-between gap-3">
-        <p className="font-medium text-ink-strong">{church.churchName}</p>
+        <p className="font-medium text-ink-strong">{church.name}</p>
         <span className="rounded-full bg-surface-card px-2 py-0.5 text-xs text-ink-muted">
           {church.profileCount}명
         </span>
@@ -150,7 +150,9 @@ export function GenealogyStatsPanel({
     0,
     ...data.generationStats.map((stat) => stat.profileCount),
   );
-  const topChurches = [...data.churchStats]
+  // 교회별 현황은 지역 현황과 같이 회원 본인 소속 교회 기준으로 보여 준다.
+  const topChurches = data.mapMarkers
+    .filter((marker) => marker.markerType === "church")
     .sort((left, right) => right.profileCount - left.profileCount)
     .slice(0, 5);
 
@@ -263,10 +265,11 @@ export function GenealogyStatsPanel({
 
       <section className="rounded-card border border-line-base bg-surface-card p-5">
         <h2 className="text-base font-semibold">교회별 현황</h2>
+        <p className="mt-1 text-xs text-ink-faint">회원 본인 소속 교회 기준</p>
         {topChurches.length > 0 ? (
           <div className="mt-4 space-y-3">
             {topChurches.map((church) => (
-              <ChurchSummary church={church} key={church.churchId ?? "missing"} />
+              <ChurchSummary church={church} key={church.id ?? "missing"} />
             ))}
           </div>
         ) : (

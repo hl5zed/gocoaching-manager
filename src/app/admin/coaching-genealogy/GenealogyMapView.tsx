@@ -48,8 +48,9 @@ function buildTreeHref(searchParams: URLSearchParams, marker: MapMarker | null) 
     params.set("regionId", marker.id);
   }
 
+  // 지역 현황 교회 카드는 본인 소속 교회 기준이라 같은 기준의 필터로 넘긴다.
   if (marker?.id && marker.markerType === "church") {
-    params.set("churchId", marker.id);
+    params.set("profileChurchId", marker.id);
   }
 
   return `/admin/coaching-genealogy?${params.toString()}`;
@@ -201,6 +202,7 @@ export function GenealogyMapView({ data }: GenealogyMapViewProps) {
             formatGenerationBreakdown={formatGenerationBreakdown}
             getMarkerTypeLabel={getMarkerTypeLabel}
             markers={markerTypeFilteredMarkers}
+            summaryMarkers={data.mapMarkers}
             onSelectMarker={selectMarker}
             selectedMarkerId={selectedMarkerId}
             selectedMarkerType={selectedMarkerType}

@@ -277,6 +277,8 @@ export type MapMarker = {
   coacheeCount: number;
   relationshipCount: number;
   generationBreakdown: GenerationBreakdownItem[];
+  /** 지역 카드에만: 그 지역 회원의 본인 소속 교회 수(미지정 제외) */
+  churchCount?: number;
 };
 
 export type CircularRelationshipWarning = {
@@ -314,6 +316,8 @@ export type GenealogyFilters = {
   churchId: string | null;
   /** 계보 소속 교회 안의 그룹. 선택하면 그 그룹 회원이 포함된 관계만 보인다. */
   groupId: string | null;
+  /** 회원 본인 소속 교회(지역 현황 교회 카드에서 넘어올 때 사용) */
+  profileChurchId: string | null;
   generationNumber: number | null;
   coachProfileId: string | null;
   q: string | null;
@@ -747,6 +751,7 @@ export function parseGenealogyFilters(
     organizationId: normalizeId(searchParams.get("organizationId")),
     churchId: normalizeId(searchParams.get("churchId")),
     groupId: normalizeId(searchParams.get("groupId")),
+    profileChurchId: normalizeId(searchParams.get("profileChurchId")),
     generationNumber: parseGenerationNumber(searchParams.get("generationNumber")),
     coachProfileId: normalizeId(searchParams.get("coachProfileId")),
     q: normalizeText(searchParams.get("q")),
@@ -1165,6 +1170,13 @@ function relationshipMatchesFilters(
   }
 
   if (
+    filters.profileChurchId &&
+    !candidates.some((profile) => profile.church_id === filters.profileChurchId)
+  ) {
+    return false;
+  }
+
+  if (
     filters.generationNumber &&
     !candidates.some(
       (profile) => profile.generation_number === filters.generationNumber,
@@ -1194,6 +1206,10 @@ function profileMatchesFilters(profile: ProfileRow, filters: GenealogyFilters) {
   }
 
   if (filters.groupId && profile.group_id !== filters.groupId) {
+    return false;
+  }
+
+  if (filters.profileChurchId && profile.church_id !== filters.profileChurchId) {
     return false;
   }
 
@@ -2887,26 +2903,38 @@ export async function getAdminCoachingGenealogy(
         coacheeCount: regionNodes.filter((node) => node.activeCoachCount > 0).length,
         relationshipCount: stat.relationshipCount,
         generationBreakdown: makeBreakdown(regionNodes),
+        churchCount: new Set(
+          regionNodes
+            .map((node) => node.profileChurchId)
+            .filter((churchId): churchId is string => Boolean(churchId)),
+        ).size,
       };
     });
 
-    const churchMarkers = churchStats.map<MapMarker>((stat) => {
-      const churchNodes = nodes.filter((node) => node.churchId === stat.churchId);
+    // 지역 현황의 교회 카드는 참여 교회 통계용이라 계보 소속(본부)이 아니라
+    // 회원 본인 소속 교회로 묶는다. 계보 트리·교회 메뉴·churchStats는 계보 소속 그대로.
+    const churchMarkers = groupItems(
+      nodes,
+      (node) => node.profileChurchId ?? "missing",
+    ).map<MapMarker>(([, churchNodes]) => {
+      const churchId = churchNodes[0]?.profileChurchId ?? null;
+      const church = churchId ? churchMap.get(churchId) : null;
+      const ids = new Set(churchNodes.map((node) => node.id));
       const countryCode = churchNodes.find((node) => node.countryCode)?.countryCode ?? null;
       const coordinates = countryCode ? COUNTRY_COORDINATES[countryCode] : null;
 
       return {
         markerType: "church",
-        id: stat.churchId,
-        name: stat.churchName,
+        id: churchId,
+        name: church?.name ?? "미지정",
         code: countryCode,
         latitude: coordinates?.latitude ?? null,
         longitude: coordinates?.longitude ?? null,
-        profileCount: stat.profileCount,
-        coachCount: stat.coachCount,
-        coacheeCount: stat.coacheeCount,
-        relationshipCount: stat.relationshipCount,
-        generationBreakdown: stat.generationBreakdown,
+        profileCount: churchNodes.length,
+        coachCount: churchNodes.filter((node) => node.activeCoacheeCount > 0).length,
+        coacheeCount: churchNodes.filter((node) => node.activeCoachCount > 0).length,
+        relationshipCount: countRelationshipInvolving(edges, ids),
+        generationBreakdown: makeBreakdown(churchNodes),
       };
     });
 
@@ -2970,7 +2998,8 @@ export async function getAdminCoachingGenealogy(
           totalCountries: countryStats.filter((stat) => stat.countryId).length,
           totalOrganizations: uniqueValues(nodes.map((node) => node.organizationId))
             .length,
-          totalChurches: churchStats.filter((stat) => stat.churchId).length,
+          // 활동 교회 수는 지역 현황과 같이 회원 본인 소속 교회 기준(미지정 제외)
+          totalChurches: churchMarkers.filter((marker) => marker.id).length,
         },
         generationStats,
         countryStats,
