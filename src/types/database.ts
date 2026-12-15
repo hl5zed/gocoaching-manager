@@ -2125,6 +2125,25 @@ export type Database = {
         };
         Returns: Json;
       };
+      // 0060: 코치메이커 범위 조회용 읽기 전용 함수(service_role 전용). 타입 재생성 전까지 수동 정의한다.
+      get_scoped_active_relationships: {
+        Args: { p_scopes: Json };
+        Returns: {
+          id: string;
+          coach_profile_id: string;
+          coachee_profile_id: string;
+          relationship_type: string;
+          status: string;
+          scope_type: string;
+          scope_id: string | null;
+          started_at: string;
+          created_at: string;
+        }[];
+      };
+      get_moksilgi_plan_owner_ids: {
+        Args: { p_profile_ids: string[] };
+        Returns: { profile_id: string }[];
+      };
     };
     Enums: GeneratedPublic["Enums"];
     CompositeTypes: GeneratedPublic["CompositeTypes"];

@@ -323,63 +323,18 @@ function hasCoachMakerFullAccess(roles: CoachMakerRoleRow[]) {
   return roles.some((role) => role.role === "super_admin");
 }
 
-// .or() 안에 coach/coachee 두 번 들어가므로 URL 길이를 고려해 100으로 제한한다.
-// 초과 시 사전 필터 없이 전체 조회로 폴백하며, 최종 결과는 메모리 필터가 보장한다.
+// 예전 목실기 요약(getCoachMakerMoksilgiDashboardSummary)이 .in() 목록 길이 기준으로 쓴다.
 const MAX_SCOPE_PREFILTER_PROFILE_IDS = 100;
 
 /**
- * 역할 스코프(country/region/org/church/group/cohort)에 속한 프로필 id를 DB에서 미리 해석한다.
- * 관계를 coach/coachee 프로필 스코프로도 매칭하므로 초집합 보장을 위해 필요하다.
- * - 임계치를 넘거나 에러면 null 반환 → 호출부가 기존(전체 fetch) 동작으로 폴백.
- * - 해석할 스코프가 없으면 빈 배열 반환.
+ * 관계 조회 DB 함수(get_scoped_active_relationships, 0060)에 넘길 범위 목록.
+ * 권한 판정은 앱이 정한 역할 그대로이고, 함수는 이 범위에 맞는 진행 중 관계만 돌려준다.
+ * 'global'·scope_id 없는 역할은 넣지 않는다(전체 범위는 함수를 부르지 않는다).
  */
-async function resolveScopedProfileIds(
-  serviceClient: ServiceSupabaseClient,
-  roles: CoachMakerRoleRow[],
-): Promise<string[] | null> {
-  const orFilters = roles
-    .filter((r) => r.scope_id && r.scope_type !== "global" && r.scope_type !== "coach")
-    .map((r) => {
-      switch (r.scope_type) {
-        case "country":
-          return `country_id.eq.${r.scope_id}`;
-        case "region":
-          return `region_id.eq.${r.scope_id}`;
-        case "organization":
-          return `organization_id.eq.${r.scope_id}`;
-        case "church":
-          return `church_id.eq.${r.scope_id}`;
-        case "group":
-          return `group_id.eq.${r.scope_id}`;
-        case "cohort":
-          return `cohort_id.eq.${r.scope_id}`;
-        default:
-          return null;
-      }
-    })
-    .filter((v): v is string => v !== null);
-
-  if (orFilters.length === 0) {
-    return [];
-  }
-
-  const { data, error } = await serviceClient
-    .from("profiles")
-    .select("id")
-    .or(orFilters.join(","))
-    .is("deleted_at", null)
-    .limit(MAX_SCOPE_PREFILTER_PROFILE_IDS + 1);
-
-  if (error) {
-    return null;
-  }
-
-  const ids = ((data ?? []) as Array<{ id: string }>).map((row) => row.id);
-  if (ids.length > MAX_SCOPE_PREFILTER_PROFILE_IDS) {
-    return null;
-  }
-
-  return ids;
+function buildRelationshipScopes(roles: CoachMakerRoleRow[]) {
+  return roles
+    .filter((role) => role.scope_id && role.scope_type !== "global")
+    .map((role) => ({ scope_type: role.scope_type, scope_id: role.scope_id as string }));
 }
 
 function uniqueSize(values: string[]) {
@@ -550,53 +505,28 @@ export async function getCoachMakerCoachStats(): Promise<GetCoachMakerCoachStats
     hasCoachMakerFullAccess(coachMakerRoles) ||
     coachMakerRoles.some((role) => role.scope_type === "global");
 
-  // 스코프 사전 필터(.or 문자열)는 한 번만 계산하고, 페이지마다 같은 필터로 조회한다.
-  let relationshipOrFilter: string | null = null;
-
-  if (!fullAccess) {
-    const scopedProfileIds = await resolveScopedProfileIds(serviceClient, coachMakerRoles);
-
-    if (scopedProfileIds !== null) {
-      const orParts: string[] = [];
-
-      for (const role of coachMakerRoles) {
-        if (role.scope_id && role.scope_type !== "global" && role.scope_type !== "coach") {
-          orParts.push(`and(scope_type.eq.${role.scope_type},scope_id.eq.${role.scope_id})`);
-        }
-      }
-
-      for (const role of coachMakerRoles) {
-        if (role.scope_type === "coach" && role.scope_id) {
-          orParts.push(`coach_profile_id.eq.${role.scope_id}`);
-        }
-      }
-
-      if (scopedProfileIds.length > 0) {
-        const list = `(${scopedProfileIds.join(",")})`;
-        orParts.push(`coach_profile_id.in.${list}`);
-        orParts.push(`coachee_profile_id.in.${list}`);
-      }
-
-      relationshipOrFilter =
-        orParts.length > 0
-          ? orParts.join(",")
-          : "id.eq.00000000-0000-0000-0000-000000000000";
-    }
-  }
+  // 전체 범위가 아니면 범위 판정을 DB 함수(0060) 안에서 JOIN으로 처리해 담당 범위의 관계만 읽는다.
+  // 범위 인원이 많아도 서비스 전체 관계를 읽지 않는다. 최종 판정은 아래 메모리 필터가 그대로 한다.
+  const relationshipScopes = fullAccess ? null : buildRelationshipScopes(coachMakerRoles);
 
   const { data: relationships, error: relationshipsError } =
     await fetchAllPages<RelationshipRow>((from, to) => {
-      const baseQuery = serviceClient
+      if (relationshipScopes !== null) {
+        return serviceClient
+          .rpc("get_scoped_active_relationships", { p_scopes: relationshipScopes })
+          .order("id", { ascending: true })
+          .range(from, to);
+      }
+
+      return serviceClient
         .from("coaching_relationships")
         .select(
           "id, coach_profile_id, coachee_profile_id, relationship_type, status, scope_type, scope_id, started_at, created_at",
         )
         .eq("status", "active")
-        .is("deleted_at", null);
-      const filteredQuery =
-        relationshipOrFilter !== null ? baseQuery.or(relationshipOrFilter) : baseQuery;
-
-      return filteredQuery.order("id", { ascending: true }).range(from, to);
+        .is("deleted_at", null)
+        .order("id", { ascending: true })
+        .range(from, to);
     });
 
   if (relationshipsError) {
