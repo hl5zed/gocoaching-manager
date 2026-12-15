@@ -5,7 +5,10 @@ import { createSupabaseServiceClient } from "@/lib/supabase/service";
 import { fetchAllByIdChunks, fetchAllPages } from "@/lib/supabase/fetch-in-chunks";
 import { createApiPerformanceLogger } from "@/lib/performance";
 import { buildMoksilgiExcelSummary } from "@/lib/coaching/moksilgi-excel-rates";
-import { buildMoksilgiPeriodMonths } from "@/lib/coaching/moksilgi-period";
+import {
+  buildMoksilgiPeriodMonths,
+  type MoksilgiPeriodMonth,
+} from "@/lib/coaching/moksilgi-period";
 import {
   DEFAULT_TIMEZONE,
   getCurrentMonthInTimezone,
@@ -131,6 +134,8 @@ type PlanRow = Pick<
   | "region_name"
   | "team_name"
   | "updated_at"
+  | "period_start"
+  | "period_end"
 >;
 type SummaryRow = Pick<
   Tables<"moksilgi_monthly_summaries">,
@@ -183,6 +188,14 @@ export type CoachMakerMoksilgiProgressRow = {
   ministry_position: string | null;
   primary_role: UserRole | null;
   team_name: string | null;
+  /** 기획안 기간 전체 개월 수(기간 없으면 12) — 월 성취율 환산 기준 */
+  period_month_count: number;
+  /** 선택 연도 중 기획안 기간 안에 드는 월 */
+  period_months: number[];
+  /** 선택 연도 중 기간 안에서 월 기록을 입력한 월(실적 0 포함) */
+  recorded_months: number[];
+  /** 기간 시작부터 이번 달까지(기간 안 월만, 빈 달은 0) 평균 */
+  up_to_current_rate: number;
   month_1_rate: number;
   month_2_rate: number;
   month_3_rate: number;
@@ -218,6 +231,8 @@ export type CoachMakerMoksilgiRelationshipProgressRow = {
   coachee_generation_number: number | null;
   coachee_primary_role: UserRole | null;
   relationship_status: string;
+  /** 코치이 기획안 기준 현재 월까지 평균(기획안 없으면 null) */
+  coachee_up_to_current_rate: number | null;
   month_1_rate: number | null;
   month_2_rate: number | null;
   month_3_rate: number | null;
@@ -759,16 +774,13 @@ function calculateAverageRow(rows: CoachMakerMoksilgiProgressRow[]) {
   return averageRow;
 }
 
-function buildProgressSummary(
-  rows: CoachMakerMoksilgiProgressRow[],
-  year: number,
-  timezone: string,
-) {
+function buildProgressSummary(rows: CoachMakerMoksilgiProgressRow[]) {
   const averageRow = calculateAverageRow(rows);
 
   return {
     averageRow,
-    upToCurrentRate: calculateUpToCurrentRate(averageRow, year, timezone),
+    // 회원마다 기획안 기간이 달라 월 평균 행이 아니라 회원별 현재 월까지 평균을 평균한다.
+    upToCurrentRate: average(rows.map((row) => safeNumber(row.up_to_current_rate))),
   };
 }
 
@@ -780,34 +792,46 @@ function getCurrentMonthCutoff(year: number, timezone: string) {
   return getCurrentMonthInTimezone(timezone);
 }
 
-function calculateUpToCurrentRate(
-  averageRow: CoachMakerMoksilgiProgressAverageRow,
-  year: number,
-  timezone: string,
-) {
-  const cutoff = getCurrentMonthCutoff(year, timezone);
-  if (cutoff === 0) return 0;
+type PlanPeriodInfo = {
+  /** 기획안 기간 전체(연도 걸침 포함) */
+  allMonths: MoksilgiPeriodMonth[];
+  /** 선택 연도 중 기간 안 월 */
+  monthsInYear: number[];
+};
 
-  return average(
-    Array.from({ length: cutoff }, (_, index) =>
-      safeNumber(averageRow[monthKey(index + 1)]),
-    ),
-  );
+/** 기획안 기간. 기간이 없거나 잘못되면 선택 연도 1~12월(예전 방식)로 본다. */
+function getPlanPeriodInfo(
+  plan: Pick<PlanRow, "period_start" | "period_end">,
+  year: number,
+): PlanPeriodInfo {
+  const planMonths = buildMoksilgiPeriodMonths(plan.period_start, plan.period_end);
+  const allMonths =
+    planMonths.length > 0
+      ? planMonths
+      : buildMoksilgiPeriodMonths(`${year}-01-01`, `${year}-12-31`);
+
+  return {
+    allMonths,
+    monthsInYear: allMonths.filter((item) => item.year === year).map((item) => item.month),
+  };
 }
 
-function calculateRowUpToCurrentRate(
-  row: CoachMakerMoksilgiProgressRow,
+/** 기간 시작부터 이번 달까지(선택 연도, 기간 안 월만) 월 성취율 평균. 빈 달은 0. */
+function calculatePeriodUpToCurrentRate(
+  monthRates: number[],
+  monthsInYear: number[],
   year: number,
   timezone: string,
 ) {
   const cutoff = getCurrentMonthCutoff(year, timezone);
-  if (cutoff <= 0) return 0;
+  const months = monthsInYear.filter((month) => month <= cutoff);
+  if (months.length === 0) return 0;
 
-  return average(
-    Array.from({ length: cutoff }, (_, index) =>
-      safeNumber(row[monthKey(index + 1)]),
-    ),
-  );
+  return average(months.map((month) => safeNumber(monthRates[month - 1])));
+}
+
+function calculateRowUpToCurrentRate(row: CoachMakerMoksilgiProgressRow) {
+  return safeNumber(row.up_to_current_rate);
 }
 
 function hasProgressInput(row: CoachMakerMoksilgiProgressRow) {
@@ -820,11 +844,7 @@ function hasProgressInput(row: CoachMakerMoksilgiProgressRow) {
   return safeNumber(row.cumulative_rate) > 0;
 }
 
-function buildProgressOverview(
-  rows: CoachMakerMoksilgiProgressRow[],
-  year: number,
-  timezone: string,
-) {
+function buildProgressOverview(rows: CoachMakerMoksilgiProgressRow[]) {
   const overview = {
     careCounts: {
       attention: 0,
@@ -851,7 +871,7 @@ function buildProgressOverview(
 
     if (!hasProgressInput(row)) {
       overview.careCounts.missing += 1;
-    } else if (calculateRowUpToCurrentRate(row, year, timezone) < 50) {
+    } else if (calculateRowUpToCurrentRate(row) < 50) {
       overview.careCounts.attention += 1;
     }
   }
@@ -901,6 +921,7 @@ function buildProgressRows({
   profilesById,
   selectedYear,
   summariesByPlanId,
+  timezone,
 }: {
   filters: CoachMakerMoksilgiProgressFilters;
   lookups: {
@@ -914,6 +935,7 @@ function buildProgressRows({
   profilesById: Map<string, ProfileRow>;
   selectedYear: number;
   summariesByPlanId: Map<string, SummaryRow[]>;
+  timezone: string;
 }) {
   return applyFilters(
     planRows.map((plan, index) =>
@@ -923,6 +945,8 @@ function buildProgressRows({
         lookups,
         summariesByPlanId.get(plan.id) ?? [],
         index + 1,
+        selectedYear,
+        timezone,
       ),
     ),
     { ...filters, year: selectedYear },
@@ -957,8 +981,19 @@ function buildRow(
   },
   summaries: SummaryRow[],
   index: number,
+  year: number,
+  timezone: string,
 ) {
   const monthRates = buildSafeMonthRates(summaries);
+  const period = getPlanPeriodInfo(plan, year);
+  const periodMonthCount = period.allMonths.length;
+  const recordedMonths = [
+    ...new Set(
+      summaries
+        .map((summary) => summary.month)
+        .filter((month) => period.monthsInYear.includes(month)),
+    ),
+  ].sort((a, b) => a - b);
 
   return {
     index,
@@ -999,6 +1034,15 @@ function buildRow(
     ministry_position: profile?.ministry_position ?? null,
     primary_role: profile?.primary_role ?? null,
     team_name: plan.team_name,
+    period_month_count: periodMonthCount,
+    period_months: period.monthsInYear,
+    recorded_months: recordedMonths,
+    up_to_current_rate: calculatePeriodUpToCurrentRate(
+      monthRates,
+      period.monthsInYear,
+      year,
+      timezone,
+    ),
     month_1_rate: monthRates[0],
     month_2_rate: monthRates[1],
     month_3_rate: monthRates[2],
@@ -1011,18 +1055,22 @@ function buildRow(
     month_10_rate: monthRates[9],
     month_11_rate: monthRates[10],
     month_12_rate: monthRates[11],
-    cumulative_rate: average(monthRates),
+    // 월 성취율은 기간 개월 수로 환산했으므로 합계 ÷ 개월 수 = 엑셀 총 달성률(선택 연도분)
+    cumulative_rate:
+      periodMonthCount > 0
+        ? monthRates.reduce((sum, rate) => sum + rate, 0) / periodMonthCount
+        : 0,
   } satisfies CoachMakerMoksilgiProgressRow;
 }
 
 /**
- * 엑셀 월 평균은 "연간 목표 대비 그 달 기여도"(완벽한 한 달 ≈ 8.33%)이다.
+ * 엑셀 월 평균은 "기간 목표 대비 그 달 기여도"(8개월 기획안이면 완벽한 한 달 = 12.5%)이다.
  * 목록의 월 성취율·경고 기준(50%/80%)·완료 기준(누적 100%)을 유지하기 위해
- * 12를 곱해 "그 달 몫 대비"(100% = 계획한 한 달)로 환산한다.
- * - 12개월 평균(cumulative_rate) = 엑셀 연간 총 달성률
- * - 현재 월까지 평균 = 현재까지 누적 ÷ 경과 비율(진도 대비 달성률)
+ * 기획안 기간 개월 수를 곱해 "그 달 몫 대비"(100% = 계획한 한 달)로 환산한다.
+ * (기간이 없으면 12개월로 본다.)
+ * - 월 성취율 합계 ÷ 기간 개월 수(cumulative_rate) = 엑셀 총 달성률
+ * - 현재 월까지 평균 = 기간 안 경과 월만의 평균(진도 대비 달성률)
  */
-const EXCEL_MONTH_SCALE = 12;
 
 type ExcelAreaRow = Pick<Tables<"moksilgi_goal_areas">, "id" | "plan_id" | "area_key">;
 type ExcelGoalRow = Pick<
@@ -1092,7 +1140,6 @@ async function loadExcelMonthlySummaries(
   const areasByPlan = groupByPlan(areasResult.data);
   const goalsByPlan = groupByPlan(goalsResult.data);
   const recordsByPlan = groupByPlan(recordsResult.data);
-  const periodMonths = buildMoksilgiPeriodMonths(`${year}-01-01`, `${year}-12-31`);
   const summaries: SummaryRow[] = [];
 
   for (const plan of plans) {
@@ -1102,8 +1149,10 @@ async function loadExcelMonthlySummaries(
     );
     if (records.length === 0) continue;
 
+    // 기획안 기간으로 계산한다(기간 밖 기록 제외 — 상세 화면과 같은 기준).
+    const period = getPlanPeriodInfo(plan, year);
     const excel = buildMoksilgiExcelSummary({
-      periodMonths,
+      periodMonths: period.allMonths,
       areas: areasByPlan.get(plan.id) ?? [],
       goals: goalsByPlan.get(plan.id) ?? [],
       records: records.map((record) => ({
@@ -1115,11 +1164,11 @@ async function loadExcelMonthlySummaries(
     });
 
     for (const row of excel.rows) {
-      if (!row.hasRecords) continue;
+      if (row.year !== year || !row.hasRecords) continue;
       summaries.push({
         plan_id: plan.id,
         month: row.month,
-        average_rate: row.averageRate * EXCEL_MONTH_SCALE,
+        average_rate: row.averageRate * period.allMonths.length,
       });
     }
   }
@@ -1207,6 +1256,7 @@ function buildRelationshipProgressRows({
       coachee_generation_number: coacheeProgress?.generation_number ?? null,
       coachee_primary_role: coacheeProgress?.primary_role ?? null,
       relationship_status: relationship.status,
+      coachee_up_to_current_rate: coacheeProgress?.up_to_current_rate ?? null,
       month_1_rate: monthRates[0],
       month_2_rate: monthRates[1],
       month_3_rate: monthRates[2],
@@ -1383,7 +1433,7 @@ export async function getCoachMakerMoksilgiProgress(
           printRelationshipRows: [],
           relationshipRows: [],
           averageRow,
-          overview: buildProgressOverview([], selectedYear, effectiveTimezone),
+          overview: buildProgressOverview([]),
           pagination,
           upToCurrentRate: 0,
           year: selectedYear,
@@ -1495,7 +1545,7 @@ export async function getCoachMakerMoksilgiProgress(
         serviceClient
           .from("moksilgi_plans")
           .select(
-            "id, profile_id, author_name, role_label, generation_label, region_name, team_name, updated_at",
+            "id, profile_id, author_name, role_label, generation_label, region_name, team_name, updated_at, period_start, period_end",
           )
           .is("deleted_at", null)
           .order("updated_at", { ascending: false })
@@ -1543,7 +1593,7 @@ export async function getCoachMakerMoksilgiProgress(
         serviceClient
           .from("moksilgi_plans")
           .select(
-            "id, profile_id, author_name, role_label, generation_label, region_name, team_name, updated_at",
+            "id, profile_id, author_name, role_label, generation_label, region_name, team_name, updated_at, period_start, period_end",
           )
           .is("deleted_at", null)
           .order("updated_at", { ascending: false })
@@ -1735,6 +1785,7 @@ export async function getCoachMakerMoksilgiProgress(
     profilesById: profileById,
     selectedYear,
     summariesByPlanId,
+    timezone: effectiveTimezone,
   });
   const tableFilteredRows = requestedPagination.isPaginated
     ? buildProgressRows({
@@ -1744,11 +1795,12 @@ export async function getCoachMakerMoksilgiProgress(
         profilesById: profileById,
         selectedYear,
         summariesByPlanId,
+        timezone: effectiveTimezone,
       })
     : overviewFilteredRows;
   const printRows = buildPrintRows(overviewFilteredRows);
-  const summary = buildProgressSummary(printRows, selectedYear, effectiveTimezone);
-  const overview = buildProgressOverview(printRows, selectedYear, effectiveTimezone);
+  const summary = buildProgressSummary(printRows);
+  const overview = buildProgressOverview(printRows);
   const pagination = buildPaginationMeta({
     ...requestedPagination,
     totalRows: paginatedTotalRows ?? printRows.length,

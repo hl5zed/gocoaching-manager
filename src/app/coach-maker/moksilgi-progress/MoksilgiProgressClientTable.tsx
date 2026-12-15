@@ -80,6 +80,8 @@ function monthRate(
   row: CoachMakerMoksilgiProgressRow | CoachMakerMoksilgiRelationshipProgressRow,
   month: number,
 ) {
+  // 기획안 기간 밖의 달은 "-"로 표시한다.
+  if ("period_months" in row && !row.period_months.includes(month)) return null;
   const key = `month_${month}_rate` as keyof typeof row;
   const value = row[key];
   return typeof value === "number" && Number.isFinite(value) ? value : null;
@@ -98,36 +100,41 @@ function average(values: number[]) {
   return values.reduce((sum, value) => sum + value, 0) / values.length;
 }
 
-function upToCurrentRate(row: CoachMakerMoksilgiProgressRow, year: number) {
-  const cutoff = currentMonthCutoff(year);
-  if (cutoff <= 0) return 0;
-
-  const values = MONTHS.slice(0, cutoff).map((month) => monthRate(row, month) ?? 0);
-  return average(values) ?? 0;
+/** 기간 시작부터 이번 달까지(기간 안 월만, 빈 달 0) 평균 — 서버에서 계산한 값 */
+function upToCurrentRate(row: CoachMakerMoksilgiProgressRow, _year: number) {
+  return safeNumber(row.up_to_current_rate);
 }
 
-function recordedMonths(row: CoachMakerMoksilgiProgressRow, year: number) {
+/** 선택 연도 중 기간 안이면서 이번 달까지인 월 */
+function periodMonthsToDate(row: CoachMakerMoksilgiProgressRow, year: number) {
   const cutoff = currentMonthCutoff(year);
-  return MONTHS.slice(0, cutoff).filter((month) => {
-    const value = monthRate(row, month);
-    return typeof value === "number" && value > 0;
-  });
+  return row.period_months.filter((month) => month <= cutoff);
+}
+
+/** 기간 안에서 월 기록을 입력한 월(실적 0 포함) */
+function recordedMonths(row: CoachMakerMoksilgiProgressRow, year: number) {
+  const months = periodMonthsToDate(row, year);
+  return row.recorded_months.filter((month) => months.includes(month));
 }
 
 function assessCare(row: CoachMakerMoksilgiProgressRow, year: number): CareAssessment {
   const cutoff = currentMonthCutoff(year);
+  const isCurrentYear = year === new Date().getFullYear();
   const months = recordedMonths(row, year);
-  const rates = months
-    .map((month) => monthRate(row, month))
-    .filter((value): value is number => typeof value === "number");
-  const averageRate = average(rates);
+  const hasRecords = months.length > 0;
+  const averageRate = hasRecords ? upToCurrentRate(row, year) : null;
   const recentRecordMonth = months.at(-1) ?? null;
+  // 기록 없는 달: 기간 안의 지난달까지만 센다(아직 끝나지 않은 이번 달은 제외).
   const missingMonths =
-    cutoff > 0 && recentRecordMonth !== null ? Math.max(cutoff - recentRecordMonth, 0) : null;
+    recentRecordMonth !== null
+      ? periodMonthsToDate(row, year).filter(
+          (month) => month > recentRecordMonth && !(isCurrentYear && month === cutoff),
+        ).length
+      : null;
   const reasons: string[] = [];
   const actions: string[] = [];
 
-  if (rates.length === 0) {
+  if (!hasRecords) {
     reasons.push("아직 목실기 기록이 없습니다.");
     actions.push("첫 기록 작성 안내 필요");
   }
@@ -142,7 +149,7 @@ function assessCare(row: CoachMakerMoksilgiProgressRow, year: number): CareAsses
     actions.push("기록 독려 필요");
   }
 
-  if (rates.length === 0) {
+  if (!hasRecords) {
     return {
       averageRate,
       missingMonths: null,
@@ -661,10 +668,7 @@ function RelationshipProgressTable({
         </thead>
         <tbody className="divide-y divide-line-soft">
           {rows.map((row) => {
-            const currentRates = MONTHS.slice(0, currentMonthCutoff(year))
-              .map((month) => monthRate(row, month))
-              .filter((value): value is number => value !== null);
-            const currentAverage = average(currentRates);
+            const currentAverage = row.coachee_up_to_current_rate;
 
             return (
               <tr className="align-top hover:bg-surface-sunken/70" key={row.relationship_id}>

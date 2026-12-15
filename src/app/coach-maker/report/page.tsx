@@ -137,11 +137,6 @@ function safeNumber(value: number | null | undefined) {
   return typeof value === "number" && Number.isFinite(value) ? value : 0;
 }
 
-function average(values: number[]) {
-  if (values.length === 0) return 0;
-  return values.reduce((sum, value) => sum + value, 0) / values.length;
-}
-
 function firstParam(value: string | string[] | undefined) {
   return Array.isArray(value) ? value[0] : value;
 }
@@ -249,11 +244,8 @@ function upToCurrentRate(row: CoachMakerMoksilgiProgressRow, year: number, timez
   const cutoff = getCurrentMonthCutoff(year, timezone);
   if (cutoff === 0) return null;
 
-  return average(
-    Array.from({ length: cutoff }, (_, index) =>
-      safeNumber(monthRate(row, index + 1)),
-    ),
-  );
+  // 기획안 기간 기준(기간 안 월만, 빈 달 0)으로 서버에서 계산한 값 — 진행현황 화면과 같은 값
+  return safeNumber(row.up_to_current_rate);
 }
 
 function dateOnly(value: Date) {
