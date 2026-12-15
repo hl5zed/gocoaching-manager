@@ -30,6 +30,27 @@ const COACHEE_SELECTOR_ROLES: UserRole[] = ["coachee"];
 const allowedRelationshipTypes = new Set<RelationshipType>(RELATIONSHIP_TYPES);
 const allowedScopeTypes = new Set<ScopeType>(SCOPE_TYPES);
 
+// 전체(global)가 아닌 범위의 대상 ID가 실제로 있는지 확인할 테이블
+const SCOPE_TARGET_TABLES = {
+  country: "countries",
+  region: "regions",
+  organization: "organizations",
+  church: "churches",
+  group: "groups",
+  cohort: "cohorts",
+  coach: "profiles",
+} as const satisfies Record<Exclude<ScopeType, "global">, string>;
+
+const SCOPE_TYPE_LABELS: Record<Exclude<ScopeType, "global">, string> = {
+  coach: "코치",
+  country: "국가",
+  region: "지역",
+  organization: "기관",
+  church: "교회",
+  group: "그룹",
+  cohort: "기수",
+};
+
 type PostgrestErrorLike = {
   code?: string;
   message?: string;
@@ -521,6 +542,20 @@ export async function createAdminCoachingRelationship(input: {
     };
   }
 
+  // 그룹·교회 등 전체가 아닌 범위는 어느 대상인지 반드시 지정해야 한다.
+  if (scopeType !== "global" && scopeId === null) {
+    const label = SCOPE_TYPE_LABELS[scopeType as Exclude<ScopeType, "global">];
+
+    return {
+      ok: false,
+      error: {
+        status: 400,
+        code: "MISSING_SCOPE_ID",
+        message: `범위를 ${label}(으)로 고르면 어느 ${label}인지 범위 ID를 입력해 주세요.`,
+      },
+    };
+  }
+
   const { client: serviceClient, error: serviceClientError } =
     createSupabaseServiceClient();
 
@@ -538,6 +573,43 @@ export async function createAdminCoachingRelationship(input: {
         message: "코칭 관계 서비스를 지금 사용할 수 없습니다.",
       },
     };
+  }
+
+  if (scopeType !== "global" && normalizedScopeId) {
+    const targetScopeType = scopeType as Exclude<ScopeType, "global">;
+    const { data: scopeTarget, error: scopeTargetError } = await serviceClient
+      .from(SCOPE_TARGET_TABLES[targetScopeType])
+      .select("id")
+      .eq("id", normalizedScopeId)
+      .maybeSingle();
+
+    if (scopeTargetError) {
+      logServerError(
+        "RELATIONSHIP_SCOPE_TARGET_LOOKUP_FAILED",
+        scopeTargetError.message,
+      );
+      return {
+        ok: false,
+        error: {
+          status: 500,
+          code: "RELATIONSHIP_SCOPE_TARGET_LOOKUP_FAILED",
+          message: "지금 범위 대상을 확인할 수 없습니다.",
+        },
+      };
+    }
+
+    if (!scopeTarget) {
+      const label = SCOPE_TYPE_LABELS[targetScopeType];
+
+      return {
+        ok: false,
+        error: {
+          status: 400,
+          code: "SCOPE_TARGET_NOT_FOUND",
+          message: `입력한 범위 ID에 해당하는 ${label}이(가) 없습니다.`,
+        },
+      };
+    }
   }
 
   const [coachEligibility, coacheeEligibility] = await Promise.all([

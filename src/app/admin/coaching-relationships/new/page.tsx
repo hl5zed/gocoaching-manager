@@ -260,13 +260,13 @@ export default async function NewAdminCoachingRelationshipPage({
                     className="block text-sm font-medium text-ink-base"
                     htmlFor="scope_id"
                   >
-                    범위 ID (선택)
+                    범위 ID (전체 범위가 아니면 필수)
                   </label>
                   <input
                     className="mt-2 w-full rounded-md border border-line-base bg-surface-card px-3 py-2 text-ink-strong outline-none focus:border-brand-600"
                     id="scope_id"
                     name="scope_id"
-                    placeholder="전체 범위이면 비워 두세요"
+                    placeholder="전체 범위이면 비워 두고, 그룹·교회 등은 해당 ID를 입력하세요"
                     type="text"
                   />
                 </div>
