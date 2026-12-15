@@ -109,6 +109,69 @@ type AttentionSummaryData = {
   missingCount: number;
 };
 
+function progressMonthRates(row: CoachMakerMoksilgiProgressRow) {
+  return [
+    row.month_1_rate,
+    row.month_2_rate,
+    row.month_3_rate,
+    row.month_4_rate,
+    row.month_5_rate,
+    row.month_6_rate,
+    row.month_7_rate,
+    row.month_8_rate,
+    row.month_9_rate,
+    row.month_10_rate,
+    row.month_11_rate,
+    row.month_12_rate,
+  ];
+}
+
+/** 전체 목실기 현황 개요(buildProgressOverview)와 같은 기준: 기록 없음 = 미입력, 현재 월까지 50% 미만 = 관심 필요 */
+function hasProgressInput(row: CoachMakerMoksilgiProgressRow) {
+  return (
+    progressMonthRates(row).some((rate) => safeNumber(rate) > 0) ||
+    safeNumber(row.cumulative_rate) > 0
+  );
+}
+
+function buildSummaryFromProgress(
+  rows: CoachMakerMoksilgiProgressRow[],
+  progress: { overview: { careCounts: { attention: number; missing: number }; totalRows: number }; upToCurrentRate: number; year: number },
+): { attention: AttentionSummaryData; data: CoachMakerMoksilgiDashboardSummaryData } {
+  const attentionItems = rows
+    .filter((row) => hasProgressInput(row) && safeNumber(row.up_to_current_rate) < 50)
+    .map((row) => ({
+      rate: safeNumber(row.up_to_current_rate),
+      row: {
+        author_name: row.author_name,
+        display_name: row.display_name,
+        email: row.email,
+        full_name: row.full_name,
+        plan_id: row.plan_id,
+        profile_id: row.profile_id,
+        region_name: row.region_name,
+        team_name: row.team_name,
+      } satisfies CoachMakerMoksilgiDashboardAttentionRow,
+    }))
+    .sort((left, right) => left.rate - right.rate)
+    .slice(0, 5);
+  const attention: AttentionSummaryData = {
+    attentionCount: progress.overview.careCounts.attention,
+    attentionRows: attentionItems,
+    missingCount: progress.overview.careCounts.missing,
+  };
+
+  return {
+    attention,
+    data: {
+      ...attention,
+      totalCount: progress.overview.totalRows,
+      upToCurrentRate: progress.upToCurrentRate,
+      year: progress.year,
+    },
+  };
+}
+
 function TopSummarySection({
   attention,
   coachStats,
@@ -673,13 +736,20 @@ export default async function CoachMakerPage() {
     redirect("/login?redirectTo=/coach-maker");
   }
 
-  const attention = moksilgiSummaryResult.data
-    ? {
-        attentionCount: moksilgiSummaryResult.data.attentionCount,
-        attentionRows: moksilgiSummaryResult.data.attentionRows,
-        missingCount: moksilgiSummaryResult.data.missingCount,
-      }
-    : { attentionCount: 0, attentionRows: [], missingCount: 0 };
+  // 요약 숫자는 전체 목실기 현황과 같은 조회·범위·계산(엑셀 방식, 기획안 기간 환산, 보관 기획안 제외)을 쓴다.
+  // 진행현황 조회가 실패했을 때만 예전 요약 값을 보여 준다.
+  const progressSummary = progressResult.data
+    ? buildSummaryFromProgress(progressResult.data.printRows, progressResult.data)
+    : null;
+  const attention = progressSummary
+    ? progressSummary.attention
+    : moksilgiSummaryResult.data
+      ? {
+          attentionCount: moksilgiSummaryResult.data.attentionCount,
+          attentionRows: moksilgiSummaryResult.data.attentionRows,
+          missingCount: moksilgiSummaryResult.data.missingCount,
+        }
+      : { attentionCount: 0, attentionRows: [], missingCount: 0 };
   const canAccessAdminGenealogy =
     coachStatsResult.data?.roles.some((role) => role.role === "super_admin") ?? false;
 
@@ -762,7 +832,7 @@ export default async function CoachMakerPage() {
 
             <MoksilgiSummarySection
               attention={attention}
-              data={moksilgiSummaryResult.data}
+              data={progressSummary?.data ?? moksilgiSummaryResult.data}
             />
             <QuickLinksSection canAccessAdminGenealogy={canAccessAdminGenealogy} />
             <ActionMemoDrafts
