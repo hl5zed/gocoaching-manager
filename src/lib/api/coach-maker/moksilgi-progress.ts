@@ -95,6 +95,90 @@ async function resolveScopedProfileIds(
 
   return ids;
 }
+
+function profileScopeFilter(role: ScopedRoleRow) {
+  if (!role.scope_id) return null;
+
+  switch (role.scope_type) {
+    case "country":
+      return `country_id.eq.${role.scope_id}`;
+    case "region":
+      return `region_id.eq.${role.scope_id}`;
+    case "organization":
+      return `organization_id.eq.${role.scope_id}`;
+    case "church":
+      return `church_id.eq.${role.scope_id}`;
+    case "group":
+      return `group_id.eq.${role.scope_id}`;
+    case "cohort":
+      return `cohort_id.eq.${role.scope_id}`;
+    default:
+      return null;
+  }
+}
+
+/**
+ * 목실기(목록·바로 보기·상세)에서 볼 수 있는 회원 profile id를 정한다. (2026-12-16 정책)
+ * - 최고관리자 또는 global 범위 역할: 전체(null)
+ * - 그 밖: 코치메이커·관리자 역할 범위(국가·지역·기관·교회·그룹·기수) 소속 회원
+ *          + 본인이 직접 코치하는 활성 관계의 코치이
+ * 코치이·코치 등 다른 역할의 범위는 쓰지 않는다.
+ */
+export async function resolveMoksilgiAccessibleProfileIds(
+  serviceClient: ServiceSupabaseClient,
+  profileId: string,
+  roles: ScopedRoleRow[],
+): Promise<{ ok: true; profileIds: string[] | null } | { ok: false }> {
+  const managerRoles = roles.filter((role) => ALLOWED_ROLES.has(role.role));
+
+  if (
+    managerRoles.some((role) => role.role === "super_admin" || role.scope_type === "global")
+  ) {
+    return { ok: true, profileIds: null };
+  }
+
+  const scopeFilters = managerRoles
+    .map(profileScopeFilter)
+    .filter((value): value is string => value !== null);
+
+  const [directResult, scopedResult] = await Promise.all([
+    fetchAllPages<{ coachee_profile_id: string }>((from, to) =>
+      serviceClient
+        .from("coaching_relationships")
+        .select("coachee_profile_id")
+        .eq("coach_profile_id", profileId)
+        .eq("status", "active")
+        .is("deleted_at", null)
+        .order("id", { ascending: true })
+        .range(from, to),
+    ),
+    scopeFilters.length > 0
+      ? fetchAllPages<ProfileIdRow>((from, to) =>
+          serviceClient
+            .from("profiles")
+            .select("id")
+            .or(scopeFilters.join(","))
+            .is("deleted_at", null)
+            .order("id", { ascending: true })
+            .range(from, to),
+        )
+      : Promise.resolve({ data: [] as ProfileIdRow[], error: null }),
+  ]);
+
+  if (directResult.error || scopedResult.error) {
+    return { ok: false };
+  }
+
+  return {
+    ok: true,
+    profileIds: [
+      ...new Set([
+        ...(directResult.data ?? []).map((row) => row.coachee_profile_id),
+        ...(scopedResult.data ?? []).map((row) => row.id),
+      ]),
+    ],
+  };
+}
 type RelationshipRow = {
   id: string;
   coach_profile_id: string;
@@ -1381,7 +1465,26 @@ export async function getCoachMakerMoksilgiProgress(
 
   const { serviceClient } = serviceClientResult;
   const hasBroadAccess = roleValues.some((role) => BROAD_ACCESS_ROLES.has(role));
-  let accessibleProfileIds: string[] | null = null;
+  // 목실기 목록은 역할 범위(국가·기관·교회 등) 안의 회원 + 직접 코치하는 코치이로 제한한다.
+  // 최고관리자·global 범위만 전체(null). 관계 표 범위는 아래 기존 기준을 그대로 쓴다.
+  const accessResult = await resolveMoksilgiAccessibleProfileIds(
+    serviceClient,
+    profileId,
+    (roles ?? []) as ScopedRoleRow[],
+  );
+
+  if (!accessResult.ok) {
+    return {
+      data: null,
+      error: {
+        code: "RELATIONSHIPS_QUERY_FAILED",
+        message: "조회 범위를 확인하는 중 오류가 발생했습니다.",
+      },
+    };
+  }
+
+  let accessibleProfileIds: string[] | null = accessResult.profileIds;
+  perf.mark("data.accessible_profiles", accessibleProfileIds?.length ?? -1);
   let activeRelationships: RelationshipRow[] = [];
   // broad 경로에서 전체 접근이 아닐 때만 설정. 관계 표를 메모리에서 최종 판정할 때 쓴다.
   let relationshipScopeRoles: ScopedRoleRow[] | null = null;
@@ -1411,15 +1514,8 @@ export async function getCoachMakerMoksilgiProgress(
 
     activeRelationships = (relationships ?? []) as RelationshipRow[];
     perf.mark("data.relationships_query", activeRelationships.length);
-    accessibleProfileIds = [
-      ...new Set(
-        activeRelationships.map(
-          (relationship) => relationship.coachee_profile_id,
-        ),
-      ),
-    ];
 
-    if (accessibleProfileIds.length === 0) {
+    if (accessibleProfileIds !== null && accessibleProfileIds.length === 0) {
       const averageRow = emptyAverageRow();
       const pagination = buildPaginationMeta({
         ...requestedPagination,
@@ -1513,6 +1609,35 @@ export async function getCoachMakerMoksilgiProgress(
 
     activeRelationships = (relationships ?? []) as RelationshipRow[];
     perf.mark("data.relationships_query", activeRelationships.length);
+  }
+
+  // 범위 인원이 많으면 .in() 목록이 길어지므로 기획안이 있는 회원만 남긴다.
+  if (accessibleProfileIds !== null && accessibleProfileIds.length > MAX_DB_PREFILTER_PROFILE_IDS) {
+    const { data: planOwners, error: planOwnersError } = await fetchAllPages<{
+      id: string;
+      profile_id: string;
+    }>((from, to) =>
+      serviceClient
+        .from("moksilgi_plans")
+        .select("id, profile_id")
+        .is("deleted_at", null)
+        .neq("status", "archived")
+        .order("id", { ascending: true })
+        .range(from, to),
+    );
+
+    if (planOwnersError) {
+      return {
+        data: null,
+        error: {
+          code: "MOKSILGI_QUERY_FAILED",
+          message: "목실기 정보를 조회하는 중 오류가 발생했습니다.",
+        },
+      };
+    }
+
+    const ownerIds = new Set(planOwners.map((row) => row.profile_id));
+    accessibleProfileIds = accessibleProfileIds.filter((id) => ownerIds.has(id));
   }
 
   const dbPrefilters = await buildDbPrefilters(serviceClient, filters);
@@ -1847,7 +1972,7 @@ export async function getCoachMakerMoksilgiProgress(
       upToCurrentRate: summary.upToCurrentRate,
       year: selectedYear,
       timezone: effectiveTimezone,
-      scopeMode: hasBroadAccess ? "all" : "direct_coaching_relationships",
+      scopeMode: accessibleProfileIds === null ? "all" : "direct_coaching_relationships",
     },
     error: null,
   };

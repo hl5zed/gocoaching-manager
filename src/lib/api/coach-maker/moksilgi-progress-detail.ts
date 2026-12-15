@@ -14,6 +14,7 @@ import {
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
 import type { Tables, UserRole } from "@/types/database";
+import { resolveMoksilgiAccessibleProfileIds } from "./moksilgi-progress";
 import type { ActiveRoleSlim } from "@/types/profile";
 
 const ALLOWED_ROLES = new Set<UserRole>([
@@ -23,17 +24,11 @@ const ALLOWED_ROLES = new Set<UserRole>([
   "country_admin",
   "super_admin",
 ]);
-const BROAD_ACCESS_ROLES = new Set<UserRole>([
-  "organization_admin",
-  "country_admin",
-  "super_admin",
-]);
 
 type ServiceSupabaseClient = NonNullable<
   ReturnType<typeof createSupabaseServiceClient>["client"]
 >;
 type ProfileIdRow = { id: string };
-type RelationshipRow = { coachee_profile_id: string };
 type PersonProfileRow = {
   display_name: string | null;
   full_name: string | null;
@@ -196,44 +191,28 @@ function validateYear(year: number) {
 async function getAccessibleProfileIds(
   serviceClient: ServiceSupabaseClient,
   profileId: string,
-  roleValues: UserRole[],
+  roles: ActiveRoleSlim[],
 ): Promise<
   | { ok: true; profileIds: string[] | null; scopeMode: "all" | "direct_coaching_relationships" }
   | { ok: false; error: SafeError }
 > {
-  const hasBroadAccess = roleValues.some((role) => BROAD_ACCESS_ROLES.has(role));
+  // 목록(전체 목실기 현황·바로 보기)과 같은 범위 기준을 쓴다.
+  const result = await resolveMoksilgiAccessibleProfileIds(serviceClient, profileId, roles);
 
-  if (hasBroadAccess) {
-    return { ok: true, profileIds: null, scopeMode: "all" };
-  }
-
-  const { data: relationships, error: relationshipsError } = await serviceClient
-    .from("coaching_relationships")
-    .select("coachee_profile_id")
-    .eq("coach_profile_id", profileId)
-    .eq("status", "active")
-    .is("deleted_at", null);
-
-  if (relationshipsError) {
+  if (!result.ok) {
     return {
       ok: false,
       error: {
         code: "RELATIONSHIPS_QUERY_FAILED",
-        message: "코칭 관계를 조회하는 중 오류가 발생했습니다.",
+        message: "조회 범위를 확인하는 중 오류가 발생했습니다.",
       },
     };
   }
 
   return {
     ok: true,
-    profileIds: [
-      ...new Set(
-        ((relationships ?? []) as RelationshipRow[]).map(
-          (relationship) => relationship.coachee_profile_id,
-        ),
-      ),
-    ],
-    scopeMode: "direct_coaching_relationships",
+    profileIds: result.profileIds,
+    scopeMode: result.profileIds === null ? "all" : "direct_coaching_relationships",
   };
 }
 
@@ -307,7 +286,7 @@ export async function getCoachMakerMoksilgiProgressDetail(
   const accessibleResult = await getAccessibleProfileIds(
     serviceClient,
     profileId,
-    roleValues,
+    (roles ?? []) as ActiveRoleSlim[],
   );
 
   if (!accessibleResult.ok) {

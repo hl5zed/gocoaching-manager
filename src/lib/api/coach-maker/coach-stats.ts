@@ -2,6 +2,7 @@ import { getSession } from "@/lib/auth/getSession";
 import { getVerifiedProfileId } from "@/lib/auth/verified-identity";
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
 import { fetchAllByIdChunks, fetchAllPages } from "@/lib/supabase/fetch-in-chunks";
+import { resolveMoksilgiAccessibleProfileIds } from "./moksilgi-progress";
 import {
   DEFAULT_TIMEZONE,
   getCurrentMonthInTimezone,
@@ -1042,44 +1043,36 @@ export async function getCoachMakerMoksilgiDashboardSummary(
     };
   }
 
-  const hasFullAccess = hasCoachMakerFullAccess(coachMakerRoles);
-  let accessibleProfileIds: string[] | null = null;
+  // 목실기 목록·바로 보기와 같은 범위(역할 범위 소속 회원 + 직접 코치하는 코치이)를 쓴다.
+  // 최고관리자·global 범위만 전체(null).
+  const accessResult = await resolveMoksilgiAccessibleProfileIds(
+    serviceClient,
+    currentProfile.id,
+    coachMakerRoles,
+  );
 
-  if (!hasFullAccess) {
-    const { data: relationships, error: relationshipsError } = await fetchAllPages<{
-      coachee_profile_id: string | null;
-    }>((from, to) =>
-      serviceClient
-        .from("coaching_relationships")
-        .select("coachee_profile_id")
-        .eq("coach_profile_id", currentProfile.id)
-        .eq("status", "active")
-        .is("deleted_at", null)
-        .order("id", { ascending: true })
-        .range(from, to),
+  if (!accessResult.ok) {
+    logServerError(
+      "COACH_MAKER_MOKSILGI_DASHBOARD_SCOPE_FETCH_FAILED",
+      "Coach maker moksilgi dashboard scope fetch failed.",
     );
+    return {
+      data: null,
+      error: {
+        code: "COACH_STATS_FETCH_FAILED",
+        message: "조회 범위를 확인하는 중 오류가 발생했습니다.",
+      },
+    };
+  }
 
-    if (relationshipsError) {
-      logServerError(
-        "COACH_MAKER_MOKSILGI_DASHBOARD_RELATIONSHIPS_FETCH_FAILED",
-        relationshipsError.message ??
-          "Coach maker moksilgi dashboard relationships fetch failed.",
-      );
-      return {
-        data: null,
-        error: {
-          code: "COACH_STATS_FETCH_FAILED",
-          message: "코칭 관계를 조회하는 중 오류가 발생했습니다.",
-        },
-      };
-    }
+  const accessibleProfileIds = accessResult.profileIds;
+  // 범위 인원이 많으면 .in() 목록이 길어지므로 DB 필터 대신 조회 뒤 메모리에서 거른다.
+  const useDbScopeFilter =
+    accessibleProfileIds !== null &&
+    accessibleProfileIds.length <= MAX_SCOPE_PREFILTER_PROFILE_IDS * 2;
+  const accessibleProfileIdSet = accessibleProfileIds ? new Set(accessibleProfileIds) : null;
 
-    accessibleProfileIds = uniqueNonNull(
-      ((relationships ?? []) as Array<{ coachee_profile_id: string | null }>).map(
-        (relationship) => relationship.coachee_profile_id,
-      ),
-    );
-
+  if (accessibleProfileIds !== null) {
     if (accessibleProfileIds.length === 0) {
       return {
         data: {
@@ -1102,9 +1095,10 @@ export async function getCoachMakerMoksilgiDashboardSummary(
         .from("moksilgi_plans")
         .select("id, profile_id, author_name, region_name, team_name")
         .is("deleted_at", null);
-      const scopedQuery = accessibleProfileIds
-        ? baseQuery.in("profile_id", accessibleProfileIds)
-        : baseQuery;
+      const scopedQuery =
+        accessibleProfileIds && useDbScopeFilter
+          ? baseQuery.in("profile_id", accessibleProfileIds)
+          : baseQuery;
 
       return scopedQuery
         .order("updated_at", { ascending: false })
@@ -1128,7 +1122,9 @@ export async function getCoachMakerMoksilgiDashboardSummary(
     };
   }
 
-  const planRows = (plans ?? []) as MoksilgiDashboardPlanRow[];
+  const planRows = ((plans ?? []) as MoksilgiDashboardPlanRow[]).filter(
+    (plan) => !accessibleProfileIdSet || accessibleProfileIdSet.has(plan.profile_id),
+  );
   const planIds = planRows.map((plan) => plan.id);
   const profileIds = uniqueNonNull(planRows.map((plan) => plan.profile_id));
 

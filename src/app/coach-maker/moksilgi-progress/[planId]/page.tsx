@@ -614,7 +614,7 @@ export default async function CoachMakerMoksilgiProgressDetailPage({
           </p>
           <p className="mt-3 text-sm text-ink-faint">
             조회 범위:{" "}
-            {data.scopeMode === "all" ? "전체 비삭제 목실기" : "직접 코칭 관계 기준"}
+            {data.scopeMode === "all" ? "전체 비삭제 목실기" : "관리 범위 기준"}
           </p>
           {!data.hasSummaryData ? (
             <p className="mt-3 text-sm text-amber-700">
