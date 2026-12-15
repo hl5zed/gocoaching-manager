@@ -966,6 +966,144 @@ function StatusChangeForm({ user }: { user: AdminUserSummary }) {
   );
 }
 
+// 로그인 이메일 변경. 로그인 계정과 회원 프로필 이메일을 함께 바꾼다(최고관리자 전용 API).
+function EmailChangeForm({
+  onUserUpdated,
+  user,
+}: {
+  onUserUpdated: (user: AdminUserSummary) => void;
+  user: AdminUserSummary;
+}) {
+  const [newEmail, setNewEmail] = useState("");
+  const [isSaving, setIsSaving] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const trimmedEmail = newEmail.trim().toLowerCase();
+
+    if (trimmedEmail.length === 0) {
+      setErrorMessage("새 이메일을 입력해 주세요.");
+      return;
+    }
+
+    const confirmed = window.confirm(
+      `${formatEmail(user.email)} → ${trimmedEmail}\n\n로그인 이메일을 바꿉니다. 비밀번호는 그대로이며, 회원은 다음부터 새 이메일로 로그인해야 합니다. 계속할까요?`,
+    );
+
+    if (!confirmed) {
+      return;
+    }
+
+    setIsSaving(true);
+    setMessage(null);
+    setErrorMessage(null);
+
+    try {
+      const response = await fetch(`/api/admin/users/${user.id}/email`, {
+        body: JSON.stringify({ email: trimmedEmail }),
+        headers: {
+          "Content-Type": "application/json",
+        },
+        method: "PATCH",
+      });
+      const payload = (await response.json()) as {
+        ok?: boolean;
+        error?: { message?: string };
+        message?: string;
+      };
+
+      if (!response.ok || !payload.ok) {
+        throw new Error(payload.error?.message ?? "이메일 변경에 실패했습니다.");
+      }
+
+      const detailResponse = await fetch(`/api/admin/users/${user.id}`, {
+        cache: "no-store",
+      });
+
+      if (detailResponse.ok) {
+        const nextDetail = (await detailResponse.json()) as DetailPayload;
+        onUserUpdated(nextDetail.user);
+      }
+
+      setNewEmail("");
+      setMessage(payload.message ?? "이메일이 변경되었습니다.");
+    } catch (error) {
+      setErrorMessage(
+        error instanceof Error ? error.message : "이메일 변경 중 오류가 발생했습니다.",
+      );
+    } finally {
+      setIsSaving(false);
+    }
+  }
+
+  return (
+    <details className="rounded-md border border-line-base bg-surface-sunken">
+      <summary className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-3 px-4 py-3">
+        <div>
+          <h4 className="text-sm font-semibold text-ink-strong">이메일(로그인 아이디) 변경</h4>
+          <p className="mt-1 text-xs text-ink-faint">
+            대신 등록하며 임시로 만든 이메일을 실제 이메일로 바꿀 때 사용합니다. 최고관리자만 변경할 수 있습니다.
+          </p>
+        </div>
+        <span className="rounded-control bg-navy-900 px-3 py-2 text-xs font-semibold text-white">
+          변경 열기
+        </span>
+      </summary>
+      <form className="grid gap-3 border-t border-line-base p-4" onSubmit={handleSubmit}>
+        <div className="grid gap-1 text-sm">
+          <span className="font-medium text-ink-base">지금 이메일</span>
+          <p className="rounded-md border border-line-base bg-surface-app px-3 py-2 text-ink-muted">
+            {formatEmail(user.email)}
+          </p>
+        </div>
+        <label className="grid gap-1 text-sm">
+          <span className="font-medium text-ink-base">새 이메일</span>
+          <input
+            autoComplete="off"
+            className="rounded-control border border-line-base px-3 py-2 font-sans tracking-normal"
+            maxLength={320}
+            name="new_email"
+            onChange={(event) => {
+              setNewEmail(event.target.value);
+              setMessage(null);
+              setErrorMessage(null);
+            }}
+            placeholder="name@example.com"
+            required
+            type="email"
+            value={newEmail}
+          />
+        </label>
+        <p className="text-xs leading-5 text-ink-faint">
+          확인 메일 없이 바로 바뀝니다. 비밀번호·역할·소속·기록은 그대로입니다.
+          바꾼 뒤 회원에게 새 이메일로 로그인하도록 알려 주세요.
+        </p>
+        {message ? (
+          <div className="rounded-control border border-emerald-100 bg-emerald-50 p-3 text-sm text-emerald-800">
+            {message}
+          </div>
+        ) : null}
+        {errorMessage ? (
+          <div className="rounded-control border border-red-200 bg-red-50 p-3 text-sm text-red-800">
+            {errorMessage}
+          </div>
+        ) : null}
+        <div>
+          <button
+            className="rounded-control bg-navy-900 px-4 py-2 text-sm font-semibold text-white disabled:opacity-60"
+            disabled={isSaving}
+            type="submit"
+          >
+            {isSaving ? "변경 중..." : "이메일 변경"}
+          </button>
+        </div>
+      </form>
+    </details>
+  );
+}
+
 function ProfileUpdateForm({
   canQuickCreateAffiliations,
   onUserUpdated,
@@ -1355,6 +1493,7 @@ function MemberDetailContent({
             onUserUpdated={onUserUpdated}
             user={user}
           />
+          <EmailChangeForm onUserUpdated={onUserUpdated} user={user} />
           <LoginGuideCopyButton email={user.email} />
           <StatusChangeForm user={user} />
         </div>
