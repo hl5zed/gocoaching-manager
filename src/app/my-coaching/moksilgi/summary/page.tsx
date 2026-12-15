@@ -33,6 +33,42 @@ import type { Tables } from "@/types/database";
 
 type OrganizationTimezoneRow = Pick<Tables<"organizations">, "default_timezone">;
 
+type PrintHeaderPlan = {
+  author_name: string | null;
+  period_start: string | null;
+  period_end: string | null;
+};
+
+function hasPrintText(value: string | null | undefined): value is string {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
+// 출력 머리글: 목실기 작성 화면 출력물과 같은 형식(제목·작성자·기간·출력 연도·생성일)
+function SummaryPrintHeader({
+  plan,
+  printYear,
+  reportLabel,
+}: {
+  plan: PrintHeaderPlan | null;
+  printYear: number;
+  reportLabel: string;
+}) {
+  return (
+    <div className="print-report-title print-only">
+      <h1>목표와 실행전략 기획안</h1>
+      <p className="col-span-full text-center">{reportLabel}</p>
+      {plan && hasPrintText(plan.author_name) ? <p>작성자: {plan.author_name}</p> : null}
+      {plan && hasPrintText(plan.period_start) && hasPrintText(plan.period_end) ? (
+        <p>
+          기간: {plan.period_start} ~ {plan.period_end}
+        </p>
+      ) : null}
+      <p>출력 연도: {printYear}</p>
+      <p>생성일: {new Date().toLocaleDateString("ko-KR")}</p>
+    </div>
+  );
+}
+
 function firstParam(value: string | string[] | undefined) {
   return Array.isArray(value) ? value[0] : value;
 }
@@ -689,11 +725,7 @@ export default async function MoksilgiSummaryPage({
         <CoacheePrintStyles />
         <MoksilgiSummaryPrintStyles />
         <div className="mx-auto w-full max-w-4xl">
-          <div className="print-report-title print-only">
-            <h1>내 목실기 기간 성취 보고서</h1>
-            <p>목표 기간: {periodText}</p>
-            <p>생성일: {new Date().toLocaleDateString("ko-KR")}</p>
-          </div>
+          <SummaryPrintHeader plan={plan} printYear={today.year} reportLabel="기간 성취 보고서" />
 
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div className="print-hidden">
@@ -813,11 +845,11 @@ export default async function MoksilgiSummaryPage({
       <CoacheePrintStyles />
       <MoksilgiSummaryPrintStyles />
       <div className="mx-auto w-full max-w-4xl">
-        <div className="print-report-title print-only">
-          <h1>내 목실기 연간 성취 보고서</h1>
-          <p>출력 연도: {year}년</p>
-          <p>생성일: {new Date().toLocaleDateString("ko-KR")}</p>
-        </div>
+        <SummaryPrintHeader
+          plan={result.ok ? result.data.plan : null}
+          printYear={year}
+          reportLabel="연간 성취 보고서"
+        />
 
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="print-hidden">

@@ -32,7 +32,7 @@ type SafeError = {
 };
 type PlanRow = Pick<
   Tables<"moksilgi_plans">,
-  "id" | "profile_id" | "title" | "period_start" | "period_end"
+  "id" | "profile_id" | "title" | "author_name" | "period_start" | "period_end"
 >;
 type SummaryRow = Pick<
   Tables<"moksilgi_monthly_summaries">,
@@ -199,7 +199,7 @@ function validateYear(year: number): SafeError | null {
 async function getOwnedPlan(client: ServiceClient, profileId: string) {
   return client
     .from("moksilgi_plans")
-    .select("id, profile_id, title, period_start, period_end")
+    .select("id, profile_id, title, author_name, period_start, period_end")
     .eq("profile_id", profileId)
     .eq("status", "active")
     .is("deleted_at", null)
