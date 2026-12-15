@@ -7,6 +7,7 @@ import {
   type CoachMakerCoachStatsData,
   type CoachMakerMoksilgiDashboardAttentionRow,
   type CoachMakerMoksilgiDashboardSummaryData,
+  type GetCoachMakerMoksilgiDashboardSummaryResult,
 } from "@/lib/api/coach-maker/coach-stats";
 import {
   getCoachMakerMoksilgiProgress,
@@ -721,14 +722,24 @@ function QuickLinksSection({
 
 export default async function CoachMakerPage() {
   const currentYear = new Date().getFullYear();
-  const [coachStatsResult, moksilgiSummaryResult, progressResult] = await Promise.all([
+  const [coachStatsResult, progressResult] = await Promise.all([
     getCoachMakerCoachStats(),
-    getCoachMakerMoksilgiDashboardSummary(currentYear),
     // 코치이 목실기 바로 보기: 전체 목실기 현황 목록과 같은 조회·범위를 쓴다.
     getCoachMakerMoksilgiProgress({ year: currentYear }),
   ]);
 
-  if (moksilgiSummaryResult.error?.code === "UNAUTHORIZED") {
+  // 예전 목실기 요약 조회는 범위가 넓으면 기획안 전체를 읽으므로 꼭 필요할 때만 부른다.
+  // - 진행현황 조회가 실패했을 때(요약 숫자 대체 값)
+  // - 코치 통계가 로그인·프로필·역할 확인 단계에서 막혔을 때(요약 조회와 같은 확인이라 같은 안내를 보여 준다)
+  const coachStatsGateFailed =
+    coachStatsResult.error !== null && coachStatsResult.error.code !== "COACH_STATS_FETCH_FAILED";
+  const moksilgiSummaryResult: GetCoachMakerMoksilgiDashboardSummaryResult | null =
+    !progressResult.data || coachStatsGateFailed
+      ? await getCoachMakerMoksilgiDashboardSummary(currentYear)
+      : null;
+  const summaryError = moksilgiSummaryResult?.error ?? null;
+
+  if (summaryError?.code === "UNAUTHORIZED") {
     redirect("/login?redirectTo=/coach-maker");
   }
 
@@ -743,13 +754,15 @@ export default async function CoachMakerPage() {
     : null;
   const attention = progressSummary
     ? progressSummary.attention
-    : moksilgiSummaryResult.data
+    : moksilgiSummaryResult?.data
       ? {
           attentionCount: moksilgiSummaryResult.data.attentionCount,
           attentionRows: moksilgiSummaryResult.data.attentionRows,
           missingCount: moksilgiSummaryResult.data.missingCount,
         }
       : { attentionCount: 0, attentionRows: [], missingCount: 0 };
+  const summaryData = progressSummary?.data ?? moksilgiSummaryResult?.data ?? null;
+  const dashboardYear = summaryData?.year ?? currentYear;
   const canAccessAdminGenealogy =
     coachStatsResult.data?.roles.some((role) => role.role === "super_admin") ?? false;
 
@@ -778,13 +791,13 @@ export default async function CoachMakerPage() {
         }
       />
 
-        {moksilgiSummaryResult.error?.code === "PROFILE_NOT_FOUND" ? (
+        {summaryError?.code === "PROFILE_NOT_FOUND" ? (
           <ProfileMissing />
-        ) : moksilgiSummaryResult.error?.code === "ACCESS_DENIED" ? (
+        ) : summaryError?.code === "ACCESS_DENIED" ? (
           <section className="mt-8 rounded-control border border-red-200 bg-red-50 p-4 text-red-800">
             <I18nText k="moksilgi.accessDenied" fallback="코치메이커 권한이 없습니다." />
           </section>
-        ) : moksilgiSummaryResult.error ? (
+        ) : summaryError || !summaryData ? (
           <section className="mt-8 rounded-control border border-red-200 bg-red-50 p-4 text-red-800">
             <I18nText
               k="moksilgi.loadFailed"
@@ -802,7 +815,7 @@ export default async function CoachMakerPage() {
                 <WorkQueueSection
                   attention={attention}
                   coachStats={coachStatsResult.data}
-                  year={moksilgiSummaryResult.data.year}
+                  year={dashboardYear}
                 />
               </>
             ) : coachStatsResult.error ? (
@@ -818,12 +831,12 @@ export default async function CoachMakerPage() {
                   : null
               }
               rows={progressResult.data?.printRows ?? []}
-              year={moksilgiSummaryResult.data.year}
+              year={dashboardYear}
             />
 
             <QuickCheckSection
               attention={attention}
-              year={moksilgiSummaryResult.data.year}
+              year={dashboardYear}
             />
 
             {coachStatsResult.data ? (
@@ -832,7 +845,7 @@ export default async function CoachMakerPage() {
 
             <MoksilgiSummarySection
               attention={attention}
-              data={progressSummary?.data ?? moksilgiSummaryResult.data}
+              data={summaryData}
             />
             <QuickLinksSection canAccessAdminGenealogy={canAccessAdminGenealogy} />
             <ActionMemoDrafts
