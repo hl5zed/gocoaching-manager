@@ -28,7 +28,7 @@ const ROLE_SCOPE_RULES: Partial<Record<UserRole, ScopeType[]>> = {
   organization_admin: ["organization"],
   church_admin: ["church"],
   group_leader: ["group"],
-  coach_maker: ["organization", "church", "group"],
+  coach_maker: ["country", "organization", "church", "group"],
   coach: ["organization", "church", "group", "coach"],
   coachee: ["organization", "church", "group"],
 };
