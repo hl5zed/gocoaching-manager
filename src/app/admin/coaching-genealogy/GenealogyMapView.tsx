@@ -2,8 +2,8 @@
 
 import { useMemo } from "react";
 import Link from "next/link";
-import dynamic from "next/dynamic";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { GenealogyPlaceCards } from "./GenealogyPlaceCards";
 import type {
   CoachingGenealogyData,
   GenerationBreakdownItem,
@@ -15,55 +15,6 @@ type GenealogyMapViewProps = {
 };
 
 type MarkerTypeFilter = "all" | "country" | "region" | "church";
-
-type VisibleMarker = MapMarker & {
-  latitude: number;
-  longitude: number;
-};
-
-const LeafletGenealogyMap = dynamic(
-  () =>
-    import("./LeafletGenealogyMap").then(
-      (module) => module.LeafletGenealogyMap,
-    ),
-  {
-    loading: () => (
-      <div className="flex h-[620px] items-center justify-center rounded-md border border-line-base bg-surface-sunken text-sm text-ink-muted">
-        지도를 불러오는 중입니다.
-      </div>
-    ),
-    ssr: false,
-  },
-);
-
-const FALLBACK_CENTER = {
-  latitude: 15.87,
-  longitude: 100.9925,
-};
-
-const COUNTRY_COORDINATES: Record<string, { latitude: number; longitude: number }> =
-  {
-    AU: { latitude: -25.2744, longitude: 133.7751 },
-    CA: { latitude: 56.1304, longitude: -106.3468 },
-    CN: { latitude: 35.8617, longitude: 104.1954 },
-    DE: { latitude: 51.1657, longitude: 10.4515 },
-    FR: { latitude: 46.2276, longitude: 2.2137 },
-    GB: { latitude: 55.3781, longitude: -3.436 },
-    ID: { latitude: -0.7893, longitude: 113.9213 },
-    IN: { latitude: 20.5937, longitude: 78.9629 },
-    JP: { latitude: 36.2048, longitude: 138.2529 },
-    KH: { latitude: 12.5657, longitude: 104.991 },
-    KR: { latitude: 35.9078, longitude: 127.7669 },
-    LA: { latitude: 19.8563, longitude: 102.4955 },
-    MM: { latitude: 21.9162, longitude: 95.956 },
-    MY: { latitude: 4.2105, longitude: 101.9758 },
-    NZ: { latitude: -40.9006, longitude: 174.886 },
-    PH: { latitude: 12.8797, longitude: 121.774 },
-    SG: { latitude: 1.3521, longitude: 103.8198 },
-    TH: { latitude: 15.87, longitude: 100.9925 },
-    US: { latitude: 37.0902, longitude: -95.7129 },
-    VN: { latitude: 14.0583, longitude: 108.2772 },
-  };
 
 function getMarkerTypeLabel(markerType: MapMarker["markerType"]) {
   if (markerType === "country") {
@@ -81,64 +32,6 @@ function formatGenerationBreakdown(items: GenerationBreakdownItem[]) {
   return items.length > 0
     ? items.map((item) => `${item.label} ${item.profileCount}명`).join(" / ")
     : "세대 정보 없음";
-}
-
-function resolveCoordinates(marker: MapMarker) {
-  if (
-    typeof marker.latitude === "number" &&
-    Number.isFinite(marker.latitude) &&
-    typeof marker.longitude === "number" &&
-    Number.isFinite(marker.longitude)
-  ) {
-    return {
-      latitude: marker.latitude,
-      longitude: marker.longitude,
-    };
-  }
-
-  return marker.code ? COUNTRY_COORDINATES[marker.code] ?? null : null;
-}
-
-function getVisibleMarkers(
-  markers: MapMarker[],
-  markerType: MarkerTypeFilter,
-): VisibleMarker[] {
-  return markers
-    .filter((marker) => markerType === "all" || marker.markerType === markerType)
-    .flatMap((marker) => {
-      const coordinates = resolveCoordinates(marker);
-
-      if (!coordinates) {
-        return [];
-      }
-
-      return [
-        {
-          ...marker,
-          latitude: coordinates.latitude,
-          longitude: coordinates.longitude,
-        },
-      ];
-    });
-}
-
-function getCenter(markers: VisibleMarker[]) {
-  if (markers.length === 0) {
-    return FALLBACK_CENTER;
-  }
-
-  const totals = markers.reduce(
-    (acc, marker) => ({
-      latitude: acc.latitude + marker.latitude,
-      longitude: acc.longitude + marker.longitude,
-    }),
-    { latitude: 0, longitude: 0 },
-  );
-
-  return {
-    latitude: totals.latitude / markers.length,
-    longitude: totals.longitude / markers.length,
-  };
 }
 
 function buildTreeHref(searchParams: URLSearchParams, marker: MapMarker | null) {
@@ -172,9 +65,9 @@ function MarkerDetail({
   if (!marker) {
     return (
       <div className="rounded-card border border-line-base bg-surface-card p-5">
-        <h2 className="text-lg font-semibold">선택 지역</h2>
+        <h2 className="text-lg font-semibold">선택 항목</h2>
         <p className="mt-3 text-sm text-ink-muted">
-          지도 마커를 선택하면 지역별 상세 통계가 표시됩니다.
+          국가·지역·교회 카드를 선택하면 상세 통계가 표시됩니다.
         </p>
       </div>
     );
@@ -242,20 +135,12 @@ export function GenealogyMapView({ data }: GenealogyMapViewProps) {
       ),
     [data.mapMarkers, markerType],
   );
-  const visibleMarkers = useMemo(
-    () => getVisibleMarkers(data.mapMarkers, markerType),
-    [data.mapMarkers, markerType],
-  );
   const selectedMarker =
     data.mapMarkers.find(
       (marker) =>
         marker.id === selectedMarkerId &&
         marker.markerType === selectedMarkerType,
     ) ?? null;
-  const center = getCenter(visibleMarkers);
-  const coordinateMissingCount = markerTypeFilteredMarkers.filter(
-    (marker) => !resolveCoordinates(marker),
-  ).length;
 
   function updateMapFilter(key: string, value: string) {
     const params = new URLSearchParams(searchParams.toString());
@@ -309,26 +194,17 @@ export function GenealogyMapView({ data }: GenealogyMapViewProps) {
 
         {data.mapMarkers.length === 0 ? (
           <div className="rounded-md border border-line-base bg-surface-app p-8 text-ink-muted">
-            지도에 표시할 코칭 지역 데이터가 없습니다.
+            표시할 국가·지역·교회 데이터가 없습니다.
           </div>
         ) : (
-          <>
-            <LeafletGenealogyMap
-              activeGenerationNumber={data.filters.generationNumber}
-              center={center}
-              formatGenerationBreakdown={formatGenerationBreakdown}
-              getMarkerTypeLabel={getMarkerTypeLabel}
-              markers={visibleMarkers}
-              onSelectMarker={selectMarker}
-              selectedMarkerId={selectedMarkerId}
-              selectedMarkerType={selectedMarkerType}
-            />
-            {coordinateMissingCount > 0 ? (
-              <p className="genealogy-map-coordinate-warning no-print mt-2 text-xs text-ink-faint">
-                좌표 미등록 {coordinateMissingCount}개 항목은 지도에 표시되지 않습니다.
-              </p>
-            ) : null}
-          </>
+          <GenealogyPlaceCards
+            formatGenerationBreakdown={formatGenerationBreakdown}
+            getMarkerTypeLabel={getMarkerTypeLabel}
+            markers={markerTypeFilteredMarkers}
+            onSelectMarker={selectMarker}
+            selectedMarkerId={selectedMarkerId}
+            selectedMarkerType={selectedMarkerType}
+          />
         )}
       </section>
 
@@ -336,7 +212,7 @@ export function GenealogyMapView({ data }: GenealogyMapViewProps) {
         <MarkerDetail marker={selectedMarker} searchParams={searchParams} />
 
         <section className="rounded-card border border-line-base bg-surface-card p-5">
-          <h2 className="text-lg font-semibold">지도 전체 현황</h2>
+          <h2 className="text-lg font-semibold">전체 현황</h2>
           <div className="mt-4 grid grid-cols-2 gap-3 text-sm">
             <div className="rounded-md border border-line-base bg-surface-app p-3">
               <p className="text-ink-faint">전체 코치</p>
