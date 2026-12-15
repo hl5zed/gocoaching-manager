@@ -660,8 +660,16 @@ export function GenerationHistoryPanel({ data }: GenerationHistoryPanelProps) {
                 value={displayValue(selectedHistory.organizationName)}
               />
               <DetailRow
-                label="소속 교회"
+                label="계보 소속"
                 value={displayValue(selectedHistory.churchName)}
+              />
+              <DetailRow
+                label="그룹"
+                value={displayValue(selectedHistory.groupName)}
+              />
+              <DetailRow
+                label="소속 교회"
+                value={displayValue(selectedHistory.profileChurchName)}
               />
               <DetailRow
                 label="현재 역할"

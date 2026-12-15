@@ -511,7 +511,11 @@ export type GenerationHistoryItem = {
   countryName: string;
   countryCode: string | null;
   organizationName: string;
+  /** 계보상 소속 교회(그룹이 속한 교회 우선, 없으면 프로필 교회) */
   churchName: string;
+  groupName: string | null;
+  /** 회원 신상정보의 교회 */
+  profileChurchName: string;
   currentRoleSummary: string;
   currentStatus: string;
 };
@@ -3036,7 +3040,7 @@ function profileMatchesHistoryFilters(
     return false;
   }
 
-  if (filters.churchId && profile.church_id !== filters.churchId) {
+  if (filters.churchId && coachingChurchIdOf(profile) !== filters.churchId) {
     return false;
   }
 
@@ -3049,6 +3053,7 @@ function historyMatchesSearch({
   country,
   filters,
   organization,
+  profileChurch,
   targetProfile,
 }: {
   changedByProfile: ProfileRow | undefined;
@@ -3056,6 +3061,7 @@ function historyMatchesSearch({
   country: CountryRow | undefined;
   filters: GenerationHistoryFilters;
   organization: NameRow | undefined;
+  profileChurch: NameRow | undefined;
   targetProfile: ProfileRow | undefined;
 }) {
   if (!filters.search) {
@@ -3073,6 +3079,7 @@ function historyMatchesSearch({
     country?.name,
     organization?.name,
     church?.name,
+    profileChurch?.name,
   ];
 
   return values.some((value) => value?.toLowerCase().includes(search));
@@ -3217,7 +3224,7 @@ export async function getAdminGenerationHistory(
     const { data: profiles, error: profileError } = await client
       .from("profiles")
       .select(
-        "id, email, full_name, display_name, primary_role, ministry_position, status, country_id, region_id, organization_id, church_id, generation_number",
+        "id, email, full_name, display_name, primary_role, ministry_position, status, country_id, region_id, organization_id, church_id, group_id, generation_number",
       )
       .in("id", allProfileIds)
       .is("deleted_at", null);
@@ -3236,7 +3243,10 @@ export async function getAdminGenerationHistory(
       };
     }
 
-    const profileRows = (profiles ?? []) as ProfileRow[];
+    const { groupMap, profiles: profileRows } = await attachCoachingChurch(
+      client,
+      (profiles ?? []) as ProfileRow[],
+    );
     const profileMap = new Map(profileRows.map((profile) => [profile.id, profile]));
     const scopedHistoryRows = historyRows.filter((history) => {
       const targetProfile = profileMap.get(history.profile_id);
@@ -3268,7 +3278,9 @@ export async function getAdminGenerationHistory(
     const organizationIds = uniqueValues(
       scopedProfiles.map((profile) => profile.organization_id),
     );
-    const churchIds = uniqueValues(scopedProfiles.map((profile) => profile.church_id));
+    const churchIds = uniqueValues(
+      scopedProfiles.flatMap((profile) => [profile.church_id, coachingChurchIdOf(profile)]),
+    );
 
     const [
       { data: countries },
@@ -3321,7 +3333,9 @@ export async function getAdminGenerationHistory(
       const organization = targetProfile?.organization_id
         ? organizationMap.get(targetProfile.organization_id)
         : undefined;
-      const church = targetProfile?.church_id
+      const coachingChurchId = targetProfile ? coachingChurchIdOf(targetProfile) : null;
+      const church = coachingChurchId ? churchMap.get(coachingChurchId) : undefined;
+      const profileChurch = targetProfile?.church_id
         ? churchMap.get(targetProfile.church_id)
         : undefined;
 
@@ -3333,6 +3347,7 @@ export async function getAdminGenerationHistory(
           country,
           filters,
           organization,
+          profileChurch,
           targetProfile,
         })
       );
@@ -3349,9 +3364,12 @@ export async function getAdminGenerationHistory(
       const organization = targetProfile?.organization_id
         ? organizationMap.get(targetProfile.organization_id)
         : undefined;
-      const church = targetProfile?.church_id
+      const coachingChurchId = targetProfile ? coachingChurchIdOf(targetProfile) : null;
+      const church = coachingChurchId ? churchMap.get(coachingChurchId) : undefined;
+      const profileChurch = targetProfile?.church_id
         ? churchMap.get(targetProfile.church_id)
         : undefined;
+      const group = targetProfile?.group_id ? groupMap.get(targetProfile.group_id) : undefined;
       const roleSummary =
         rolesByProfileId.get(history.profile_id)?.join(", ") ??
         targetProfile?.primary_role ??
@@ -3378,6 +3396,8 @@ export async function getAdminGenerationHistory(
         countryCode: country?.code ?? null,
         organizationName: organization?.name ?? "미지정",
         churchName: church?.name ?? "미지정",
+        groupName: group?.name ?? null,
+        profileChurchName: profileChurch?.name ?? "미지정",
         currentRoleSummary: roleSummary,
         currentStatus: targetProfile?.status ?? "미지정",
       } satisfies GenerationHistoryItem;
