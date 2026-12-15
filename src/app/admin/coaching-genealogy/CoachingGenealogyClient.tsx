@@ -23,7 +23,7 @@ type CoachingGenealogyClientProps = {
 
 const TABS: Array<{ fallback: string; key: string; value: GenealogyView }> = [
   { fallback: "계보 트리", key: "genealogy.tree", value: "tree" },
-  { fallback: "지역 지도", key: "genealogy.map", value: "map" },
+  { fallback: "지역 현황", key: "genealogy.map", value: "map" },
   { fallback: "배정 관리", key: "genealogy.assign", value: "assign" },
   { fallback: "변경 이력", key: "genealogy.history", value: "history" },
 ];
@@ -970,7 +970,7 @@ export function CoachingGenealogyClient({
           >
             {printTarget === "tree"
               ? t("genealogy.printTree", "계보 트리 인쇄")
-              : t("genealogy.printMap", "지역 지도 인쇄")}
+              : t("genealogy.printMap", "지역 현황 인쇄")}
           </button>
         ) : null}
       </div>
