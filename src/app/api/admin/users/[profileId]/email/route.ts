@@ -1,10 +1,23 @@
 import { NextResponse } from "next/server";
-import { requireAdminProfile } from "@/lib/auth/require-admin-profile";
+import {
+  areProfileIdsWithinAdminScope,
+  resolveAdminProfileScope,
+} from "@/lib/auth/admin-scope";
+import {
+  ADMIN_WRITE_ROLES,
+  requireAdminProfile,
+} from "@/lib/auth/require-admin-profile";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
+import type { UserRole } from "@/types/database";
 
 // 관리자 회원 상세에서 회원의 이메일(로그인 아이디)을 바꾸는 API.
 // 로그인 계정(auth.users.email)과 회원 프로필(profiles.email)을 함께 바꾼다.
-// - 최고관리자(super_admin)만 사용할 수 있다. (회원 정보 수정 API와 같은 기준)
+// - 최고관리자(super_admin)는 모든 회원의 이메일을 바꿀 수 있다.
+// - 국가관리자(country_admin)는 아래 조건을 모두 만족할 때만 바꿀 수 있다.
+//   (이메일을 바꾸면 비밀번호 찾기로 계정을 가져갈 수 있으므로 관리자 계정은 막는다.)
+//   1) 자기 관리 범위 안의 회원
+//   2) 관리자 역할(super/country/organization/church_admin)이 없는 회원
+//   3) 본인이 아닌 회원
 // - 새 이메일로 확인 메일을 보내지 않고 바로 확인된 상태로 바꾼다.
 //   (관리자가 대신 등록하면서 임의로 만든 이메일은 받을 수 없어서 확인 절차를 거칠 수 없다.)
 // - 비밀번호, 역할, 소속 등 다른 정보는 바꾸지 않는다.
@@ -23,6 +36,11 @@ type TargetProfileRow = {
   id: string;
   auth_user_id: string | null;
   email: string | null;
+  primary_role: UserRole | null;
+};
+
+type TargetRoleRow = {
+  role: UserRole;
 };
 
 function isUuid(value: string) {
@@ -58,11 +76,14 @@ export async function PATCH(
     return jsonError(admin.status, admin.code, admin.message);
   }
 
-  if (!admin.roles.includes("super_admin")) {
+  const isSuperAdmin = admin.roles.includes("super_admin");
+  const isCountryAdmin = admin.roles.includes("country_admin");
+
+  if (!isSuperAdmin && !isCountryAdmin) {
     return jsonError(
       403,
       "PERMISSION_DENIED",
-      "이메일 변경은 최고관리자만 할 수 있습니다.",
+      "이메일 변경은 최고관리자와 국가관리자만 할 수 있습니다.",
     );
   }
 
@@ -101,7 +122,7 @@ export async function PATCH(
 
   const { data: targetData, error: targetError } = await adminClient
     .from("profiles")
-    .select("id, auth_user_id, email")
+    .select("id, auth_user_id, email, primary_role")
     .eq("id", profileId)
     .is("deleted_at", null)
     .neq("status", "anonymized")
@@ -116,6 +137,62 @@ export async function PATCH(
 
   if (!target) {
     return jsonError(404, "MEMBER_NOT_FOUND", "회원을 찾을 수 없습니다.");
+  }
+
+  // 국가관리자 제한: 본인 아님 → 관리 범위 안 → 관리자 역할 없음.
+  if (!isSuperAdmin) {
+    if (target.id === admin.profile.id) {
+      return jsonError(
+        403,
+        "SELF_CHANGE_DENIED",
+        "본인 이메일은 최고관리자에게 변경을 요청해 주세요.",
+      );
+    }
+
+    const adminScope = await resolveAdminProfileScope(
+      admin.supabase,
+      admin.profile.id,
+      admin.roles,
+    );
+    const isInScope = await areProfileIdsWithinAdminScope(
+      adminClient,
+      adminScope,
+      [target.id],
+    );
+
+    if (!isInScope) {
+      return jsonError(
+        403,
+        "OUT_OF_SCOPE",
+        "관리 범위 밖의 회원이라 이메일을 바꿀 수 없습니다.",
+      );
+    }
+
+    // 관리자 역할은 상태와 관계없이(일시정지·비활성 포함) 삭제되지 않은 것이 하나라도 있으면 막는다.
+    const { data: targetRoleData, error: targetRoleError } = await adminClient
+      .from("user_roles")
+      .select("role")
+      .eq("profile_id", target.id)
+      .in("role", ADMIN_WRITE_ROLES)
+      .is("deleted_at", null)
+      .limit(1);
+
+    if (targetRoleError) {
+      console.error("[ADMIN_EMAIL_CHANGE_TARGET_ROLE_LOOKUP_FAILED]", targetRoleError.message);
+      return jsonError(500, "LOOKUP_FAILED", "회원 역할을 확인하지 못했습니다.");
+    }
+
+    const hasAdminRole =
+      ((targetRoleData ?? []) as TargetRoleRow[]).length > 0 ||
+      (target.primary_role !== null && ADMIN_WRITE_ROLES.includes(target.primary_role));
+
+    if (hasAdminRole) {
+      return jsonError(
+        403,
+        "ADMIN_TARGET_DENIED",
+        "관리자 역할이 있는 회원의 이메일은 최고관리자만 바꿀 수 있습니다.",
+      );
+    }
   }
 
   if (!target.auth_user_id) {

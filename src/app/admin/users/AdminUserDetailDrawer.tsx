@@ -966,7 +966,8 @@ function StatusChangeForm({ user }: { user: AdminUserSummary }) {
   );
 }
 
-// 로그인 이메일 변경. 로그인 계정과 회원 프로필 이메일을 함께 바꾼다(최고관리자 전용 API).
+// 로그인 이메일 변경. 로그인 계정과 회원 프로필 이메일을 함께 바꾼다.
+// 권한 판정은 API에서 한다(최고관리자, 또는 국가관리자가 범위 안의 비관리자 회원을 바꿀 때).
 function EmailChangeForm({
   onUserUpdated,
   user,
@@ -1044,7 +1045,7 @@ function EmailChangeForm({
         <div>
           <h4 className="text-sm font-semibold text-ink-strong">이메일(로그인 아이디) 변경</h4>
           <p className="mt-1 text-xs text-ink-faint">
-            대신 등록하며 임시로 만든 이메일을 실제 이메일로 바꿀 때 사용합니다. 최고관리자만 변경할 수 있습니다.
+            대신 등록하며 임시로 만든 이메일을 실제 이메일로 바꿀 때 사용합니다. 최고관리자와 국가관리자가 변경할 수 있으며, 관리자 역할이 있는 회원은 최고관리자만 바꿀 수 있습니다.
           </p>
         </div>
         <span className="rounded-control bg-navy-900 px-3 py-2 text-xs font-semibold text-white">
