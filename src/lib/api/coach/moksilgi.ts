@@ -1,14 +1,13 @@
 import { getSession } from "@/lib/auth/getSession";
 import { getVerifiedProfileId } from "@/lib/auth/verified-identity";
-import {
-  computeMoksilgiYearSummaryMetrics,
-  pickLatestActivePlanPerProfile,
-  resolveActiveAreaKeys,
-} from "@/lib/coaching/moksilgi-year-summary";
+import { pickLatestActivePlanPerProfile } from "@/lib/coaching/moksilgi-year-summary";
+import { buildMoksilgiExcelSummary } from "@/lib/coaching/moksilgi-excel-rates";
+import { buildMoksilgiPeriodMonths } from "@/lib/coaching/moksilgi-period";
 import { ensureCoachLevelAccess } from "@/lib/auth/coach-api-access";
+import { fetchAllByIdChunks } from "@/lib/supabase/fetch-in-chunks";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
-import type { MoksilgiAreaKey, Tables } from "@/types/database";
+import type { Tables } from "@/types/database";
 
 type ServiceSupabaseClient = NonNullable<
   ReturnType<typeof createSupabaseServiceClient>["client"]
@@ -51,20 +50,6 @@ type MoksilgiPlanRow = Pick<
   | "updated_at"
 >;
 
-type SummaryRow = Pick<
-  Tables<"moksilgi_monthly_summaries">,
-  | "plan_id"
-  | "year"
-  | "month"
-  | "spiritual_rate"
-  | "intellectual_rate"
-  | "physical_rate"
-  | "social_rate"
-  | "other_rate"
-  | "total_rate"
-  | "average_rate"
->;
-
 type GoalAreaRow = Pick<
   Tables<"moksilgi_goal_areas">,
   "id" | "plan_id" | "area_key" | "area_title" | "area_subtitle" | "sort_order"
@@ -76,7 +61,15 @@ export type CoachMoksilgiAreaLabel = Pick<
   "area_key" | "area_title" | "area_subtitle" | "sort_order"
 >;
 
-type DetailGoalRow = Pick<Tables<"moksilgi_detail_goals">, "plan_id" | "area_id">;
+type DetailGoalRow = Pick<
+  Tables<"moksilgi_detail_goals">,
+  "id" | "plan_id" | "area_id" | "measurement_type" | "annual_target"
+>;
+
+type MonthlyRecordRow = Pick<
+  Tables<"moksilgi_monthly_records">,
+  "plan_id" | "profile_id" | "detail_goal_id" | "month" | "actual_value"
+>;
 
 export type CoachMoksilgiItem = MoksilgiPlanRow & {
   coachee_display_name: string | null;
@@ -298,29 +291,36 @@ export async function getCoachMoksilgi(year: number): Promise<GetCoachMoksilgiRe
   }
 
   const planIds = plans.map((plan) => plan.id);
-  const [summariesResult, areasResult, detailGoalsResult] = await Promise.all([
-    serviceClient
-      .from("moksilgi_monthly_summaries")
-      .select(
-        "plan_id, year, month, spiritual_rate, intellectual_rate, physical_rate, social_rate, other_rate, total_rate, average_rate",
-      )
-      .in("plan_id", planIds)
-      .eq("year", selectedYear)
-      .is("deleted_at", null)
-      .order("month", { ascending: true }),
+  // 달성률은 상세 화면(/coach/moksilgi/[planId])의 "총 달성률"과 같은 엑셀 방식으로,
+  // 저장된 월별 요약 대신 실제 월 실적에서 계산한다.
+  const [recordsResult, areasResult, detailGoalsResult] = await Promise.all([
+    fetchAllByIdChunks<MonthlyRecordRow>(planIds, (chunk, from, to) =>
+      serviceClient
+        .from("moksilgi_monthly_records")
+        .select("plan_id, profile_id, detail_goal_id, month, actual_value")
+        .in("plan_id", chunk)
+        .eq("year", selectedYear)
+        .is("deleted_at", null)
+        .order("id", { ascending: true })
+        .range(from, to),
+    ),
     serviceClient
       .from("moksilgi_goal_areas")
       .select("id, plan_id, area_key, area_title, area_subtitle, sort_order")
       .in("plan_id", planIds)
       .is("deleted_at", null),
-    serviceClient
-      .from("moksilgi_detail_goals")
-      .select("plan_id, area_id")
-      .in("plan_id", planIds)
-      .is("deleted_at", null),
+    fetchAllByIdChunks<DetailGoalRow>(planIds, (chunk, from, to) =>
+      serviceClient
+        .from("moksilgi_detail_goals")
+        .select("id, plan_id, area_id, measurement_type, annual_target")
+        .in("plan_id", chunk)
+        .is("deleted_at", null)
+        .order("id", { ascending: true })
+        .range(from, to),
+    ),
   ]);
 
-  if (summariesResult.error || areasResult.error || detailGoalsResult.error) {
+  if (recordsResult.error || areasResult.error || detailGoalsResult.error) {
     return {
       data: null,
       error: {
@@ -336,21 +336,31 @@ export async function getCoachMoksilgi(year: number): Promise<GetCoachMoksilgiRe
       coachee,
     ]),
   );
-  const summariesByPlanId = groupRowsByPlanId((summariesResult.data ?? []) as SummaryRow[]);
+  const recordsByPlanId = groupRowsByPlanId(recordsResult.data);
   const areasByPlanId = groupRowsByPlanId((areasResult.data ?? []) as GoalAreaRow[]);
-  const detailGoalsByPlanId = groupRowsByPlanId((detailGoalsResult.data ?? []) as DetailGoalRow[]);
+  const detailGoalsByPlanId = groupRowsByPlanId(detailGoalsResult.data);
+  const yearMonths = buildMoksilgiPeriodMonths(`${selectedYear}-01-01`, `${selectedYear}-12-31`);
 
   return {
     data: plans.map((plan) => {
       const coachee = coacheeMap.get(plan.profile_id);
-      const planSummaries = summariesByPlanId.get(plan.id) ?? [];
       const planAreas = areasByPlanId.get(plan.id) ?? [];
-      const planDetailGoals = detailGoalsByPlanId.get(plan.id) ?? [];
-      const activeAreaKeys = resolveActiveAreaKeys(
-        planAreas.map((area) => ({ id: area.id, area_key: area.area_key as MoksilgiAreaKey })),
-        planDetailGoals,
+      // 기획안 소유자 본인의 기록만 계산한다(상세 화면과 같은 기준).
+      const planRecords = (recordsByPlanId.get(plan.id) ?? []).filter(
+        (record) => record.profile_id === plan.profile_id,
       );
-      const metrics = computeMoksilgiYearSummaryMetrics(planSummaries, activeAreaKeys);
+      const excel = buildMoksilgiExcelSummary({
+        periodMonths: yearMonths,
+        areas: planAreas,
+        goals: detailGoalsByPlanId.get(plan.id) ?? [],
+        records: planRecords.map((record) => ({
+          detail_goal_id: record.detail_goal_id,
+          year: selectedYear,
+          month: record.month,
+          actual_value: record.actual_value,
+        })),
+      });
+      const cumulativeAreas = excel.cumulative.areaRates;
 
       return {
         ...plan,
@@ -358,15 +368,15 @@ export async function getCoachMoksilgi(year: number): Promise<GetCoachMoksilgiRe
         coachee_full_name: coachee?.full_name ?? null,
         coachee_email: coachee?.email ?? null,
         summary_year: selectedYear,
-        summary_count: metrics.summary_count,
-        spiritual_rate: metrics.spiritual_rate,
-        intellectual_rate: metrics.intellectual_rate,
-        physical_rate: metrics.physical_rate,
-        social_rate: metrics.social_rate,
-        other_rate: metrics.other_rate,
-        total_rate: metrics.total_rate,
-        average_rate: metrics.average_rate,
-        total_achievement_rate: metrics.total_achievement_rate,
+        summary_count: excel.rows.filter((row) => row.hasRecords).length,
+        spiritual_rate: cumulativeAreas.spiritual,
+        intellectual_rate: cumulativeAreas.intellectual,
+        physical_rate: cumulativeAreas.physical,
+        social_rate: cumulativeAreas.social,
+        other_rate: 0,
+        total_rate: excel.cumulative.totalRate,
+        average_rate: excel.cumulative.averageRate,
+        total_achievement_rate: excel.totalAchievementRate,
         area_labels: planAreas.map((area) => ({
           area_key: area.area_key,
           area_title: area.area_title,
