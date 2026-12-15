@@ -53,6 +53,7 @@ function getHasActiveHistoryFilter(searchParams: URLSearchParams) {
     "countryId",
     "organizationId",
     "churchId",
+    "groupId",
     "oldGenerationNumber",
     "newGenerationNumber",
     "generationNumber",
@@ -153,6 +154,7 @@ function normalizeHistoryData(value: unknown): GenerationHistoryData {
           changedByProfileId: null,
           churchId: null,
           countryId: null,
+          groupId: null,
           dateFrom: null,
           dateTo: null,
           generationNumber: null,
@@ -267,6 +269,32 @@ export function GenerationHistoryPanel({ data }: GenerationHistoryPanelProps) {
       params.set(key, value);
     } else {
       params.delete(key);
+    }
+
+    params.set("view", "history");
+    params.set("page", "1");
+    router.push(`${pathname}?${params.toString()}`);
+  }
+
+  // 교회 메뉴 값: "church:<id>" 또는 "group:<id>". 그룹을 고르면 그 그룹이 속한 교회도 함께 정한다.
+  function updateChurchMenu(value: string) {
+    const params = new URLSearchParams(searchParams.toString());
+    const [kind, id] = value.split(":");
+    const group =
+      kind === "group"
+        ? data.groupStats.find((groupItem) => groupItem.groupId === id)
+        : null;
+
+    params.delete("churchId");
+    params.delete("groupId");
+
+    if (kind === "church" && id) {
+      params.set("churchId", id);
+    } else if (group) {
+      if (group.churchId) {
+        params.set("churchId", group.churchId);
+      }
+      params.set("groupId", group.groupId);
     }
 
     params.set("view", "history");
@@ -403,17 +431,30 @@ export function GenerationHistoryPanel({ data }: GenerationHistoryPanelProps) {
             교회
             <select
               className="mt-2 w-full rounded-md border border-line-base bg-surface-card px-3 py-2 text-sm"
-              onChange={(event) => updateFilter("churchId", event.target.value)}
-              value={searchParams.get("churchId") ?? ""}
+              onChange={(event) => updateChurchMenu(event.target.value)}
+              value={
+                searchParams.get("groupId")
+                  ? `group:${searchParams.get("groupId")}`
+                  : searchParams.get("churchId")
+                    ? `church:${searchParams.get("churchId")}`
+                    : ""
+              }
             >
               <option value="">전체</option>
               {data.churchStats
                 .filter((church) => church.churchId)
-                .map((church) => (
-                  <option key={church.churchId} value={church.churchId ?? ""}>
+                .flatMap((church) => [
+                  <option key={`church:${church.churchId}`} value={`church:${church.churchId}`}>
                     {church.churchName}
-                  </option>
-                ))}
+                  </option>,
+                  ...data.groupStats
+                    .filter((group) => group.churchId === church.churchId)
+                    .map((group) => (
+                      <option key={`group:${group.groupId}`} value={`group:${group.groupId}`}>
+                        {`   └ ${group.groupName}`}
+                      </option>
+                    )),
+                ])}
             </select>
           </label>
 

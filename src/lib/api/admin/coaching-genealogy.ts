@@ -482,6 +482,8 @@ export type GenerationHistoryFilters = {
   countryId: string | null;
   organizationId: string | null;
   churchId: string | null;
+  /** 계보 소속 교회 안의 그룹 */
+  groupId: string | null;
   oldGenerationNumber: number | null;
   newGenerationNumber: number | null;
   generationNumber: number | null;
@@ -719,6 +721,7 @@ export function parseGenerationHistoryFilters(
     countryId: normalizeUuidFilter(searchParams.get("countryId")),
     organizationId: normalizeUuidFilter(searchParams.get("organizationId")),
     churchId: normalizeUuidFilter(searchParams.get("churchId")),
+    groupId: normalizeUuidFilter(searchParams.get("groupId")),
     oldGenerationNumber: parseGenerationNumber(
       searchParams.get("oldGenerationNumber"),
     ),
@@ -3041,6 +3044,10 @@ function profileMatchesHistoryFilters(
   }
 
   if (filters.churchId && coachingChurchIdOf(profile) !== filters.churchId) {
+    return false;
+  }
+
+  if (filters.groupId && profile.group_id !== filters.groupId) {
     return false;
   }
 
