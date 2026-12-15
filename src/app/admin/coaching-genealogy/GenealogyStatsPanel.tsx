@@ -171,8 +171,16 @@ export function GenealogyStatsPanel({
               value={displayValue(selectedNode.organizationName)}
             />
             <DetailRow
-              label="소속 교회"
+              label="계보 소속"
               value={displayValue(selectedNode.churchName)}
+            />
+            <DetailRow
+              label="그룹"
+              value={displayValue(selectedNode.groupName)}
+            />
+            <DetailRow
+              label="소속 교회"
+              value={displayValue(selectedNode.profileChurchName)}
             />
             <DetailRow
               label="소속 직분"

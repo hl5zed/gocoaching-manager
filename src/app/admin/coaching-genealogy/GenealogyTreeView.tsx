@@ -173,6 +173,21 @@ function locationSummary(node: GenealogyNode) {
   return summary.length > 0 ? summary : "지역 미지정";
 }
 
+// 카드에 마우스를 올리면 계보상 소속(그룹이 속한 교회·본부)과 본인 교회를 함께 보여 준다.
+function affiliationTooltip(node: GenealogyNode) {
+  const lines = [node.label, `계보 소속: ${locationSummary(node)}`];
+
+  if (node.groupName) {
+    lines.push(`그룹: ${node.groupName}`);
+  }
+
+  if (node.profileChurchName && node.profileChurchId !== node.churchId) {
+    lines.push(`소속 교회: ${node.profileChurchName}`);
+  }
+
+  return lines.join("\n");
+}
+
 function truncateText(value: string, width: number) {
   const maxLength = Math.max(4, Math.floor(width / 7));
 
@@ -333,6 +348,7 @@ function PyramidNode({
       tabIndex={0}
       transform={`translate(${x} ${y})`}
     >
+      <title>{affiliationTooltip(node)}</title>
       <rect
         fill={colors.fill}
         height={height}

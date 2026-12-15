@@ -63,6 +63,15 @@ type ProfileRow = {
   organization_id: string | null;
   church_id: string | null;
   generation_number: number | null;
+  group_id?: string | null;
+  /** 계보상 소속 교회: 그룹이 있으면 그 그룹이 속한 교회(본부 포함), 없으면 프로필 교회. 권한 판정에는 쓰지 않는다. */
+  coaching_church_id?: string | null;
+};
+
+type GroupLookupRow = {
+  id: string;
+  name: string;
+  church_id: string | null;
 };
 
 type CountryRow = {
@@ -173,8 +182,14 @@ export type GenealogyNode = {
   countryCode: string | null;
   organizationId: string | null;
   organizationName: string | null;
+  /** 계보상 소속 교회(그룹이 속한 교회 우선, 없으면 프로필 교회) */
   churchId: string | null;
   churchName: string | null;
+  groupId: string | null;
+  groupName: string | null;
+  /** 회원 신상정보의 교회 */
+  profileChurchId: string | null;
+  profileChurchName: string | null;
   activeCoachCount: number;
   activeCoacheeCount: number;
 };
@@ -1117,7 +1132,7 @@ function relationshipMatchesFilters(
 
   if (
     filters.churchId &&
-    !candidates.some((profile) => profile.church_id === filters.churchId)
+    !candidates.some((profile) => coachingChurchIdOf(profile) === filters.churchId)
   ) {
     return false;
   }
@@ -1147,7 +1162,7 @@ function profileMatchesFilters(profile: ProfileRow, filters: GenealogyFilters) {
     return false;
   }
 
-  if (filters.churchId && profile.church_id !== filters.churchId) {
+  if (filters.churchId && coachingChurchIdOf(profile) !== filters.churchId) {
     return false;
   }
 
@@ -1291,6 +1306,52 @@ async function resolveGenealogyAccess(perf?: GenealogyPerformanceLogger) {
     profileId: profileRecord.id,
     authUserId: session.user.id,
     scopes: allowedScopes,
+  };
+}
+
+function coachingChurchIdOf(profile: ProfileRow) {
+  return profile.coaching_church_id ?? profile.church_id;
+}
+
+/**
+ * 회원 그룹이 속한 교회를 계보상 소속 교회로 붙인다.
+ * 기관 직속 그룹은 "<기관> 본부" 교회 아래 있으므로 본부로, 교회 안 그룹은 그 교회로 이어진다.
+ * 그룹 조회에 실패하면 프로필 교회를 그대로 쓴다.
+ */
+async function attachCoachingChurch(
+  client: ServiceClient,
+  profiles: ProfileRow[],
+): Promise<{ groupMap: Map<string, GroupLookupRow>; profiles: ProfileRow[] }> {
+  const groupIds = sortedUniqueValues(profiles.map((profile) => profile.group_id ?? null));
+  const groupMap = new Map<string, GroupLookupRow>();
+
+  if (groupIds.length > 0) {
+    const { data, error } = await client
+      .from("groups")
+      .select("id, name, church_id")
+      .in("id", groupIds);
+
+    if (error) {
+      console.error("[COACHING_GENEALOGY_GROUP_QUERY_FAILED]", {
+        message: error.message,
+      });
+    } else {
+      for (const group of (data ?? []) as GroupLookupRow[]) {
+        groupMap.set(group.id, group);
+      }
+    }
+  }
+
+  return {
+    groupMap,
+    profiles: profiles.map((profile) => {
+      const group = profile.group_id ? groupMap.get(profile.group_id) : null;
+
+      return {
+        ...profile,
+        coaching_church_id: group?.church_id ?? profile.church_id,
+      };
+    }),
   };
 }
 
@@ -1617,7 +1678,7 @@ async function loadAssignLookupData(client: ServiceClient): Promise<{
   const { data: profileData, error: profileError } = await client
     .from("profiles")
     .select(
-      "id, email, full_name, display_name, primary_role, ministry_position, status, country_id, region_id, organization_id, church_id, generation_number",
+      "id, email, full_name, display_name, primary_role, ministry_position, status, country_id, region_id, organization_id, church_id, group_id, generation_number",
     )
     .in("id", candidateProfileIds)
     .eq("status", "active")
@@ -1630,7 +1691,10 @@ async function loadAssignLookupData(client: ServiceClient): Promise<{
     return { data: null };
   }
 
-  const profiles = (profileData ?? []) as ProfileRow[];
+  const { profiles } = await attachCoachingChurch(
+    client,
+    (profileData ?? []) as ProfileRow[],
+  );
   const countryIds = uniqueValues(profiles.map((profile) => profile.country_id));
   const organizationIds = uniqueValues(
     profiles.map((profile) => profile.organization_id),
@@ -2498,7 +2562,7 @@ export async function getAdminCoachingGenealogy(
     const { data: profileData, error: profileError } = await client
       .from("profiles")
       .select(
-        "id, email, full_name, display_name, primary_role, ministry_position, status, country_id, region_id, organization_id, church_id, generation_number",
+        "id, email, full_name, display_name, primary_role, ministry_position, status, country_id, region_id, organization_id, church_id, group_id, generation_number",
       )
       .in("id", profileIds)
       .neq("status", "anonymized")
@@ -2519,14 +2583,20 @@ export async function getAdminCoachingGenealogy(
       };
     }
 
-    const profiles = (profileData ?? []) as ProfileRow[];
+    const { groupMap, profiles } = await attachCoachingChurch(
+      client,
+      (profileData ?? []) as ProfileRow[],
+    );
+    perf?.mark("data.groups_query", groupMap.size);
     const profileMap = new Map(profiles.map((profile) => [profile.id, profile]));
     const countryIds = sortedUniqueValues(profiles.map((profile) => profile.country_id));
     const regionIds = sortedUniqueValues(profiles.map((profile) => profile.region_id));
     const organizationIds = sortedUniqueValues(
       profiles.map((profile) => profile.organization_id),
     );
-    const churchIds = sortedUniqueValues(profiles.map((profile) => profile.church_id));
+    const churchIds = sortedUniqueValues(
+      profiles.flatMap((profile) => [profile.church_id, coachingChurchIdOf(profile)]),
+    );
     const { data: affiliationData, errors: affiliationErrors } =
       await loadAffiliationLookupData({
         churchIds,
@@ -2613,7 +2683,10 @@ export async function getAdminCoachingGenealogy(
       const organization = profile.organization_id
         ? organizationMap.get(profile.organization_id)
         : null;
-      const church = profile.church_id ? churchMap.get(profile.church_id) : null;
+      const coachingChurchId = coachingChurchIdOf(profile);
+      const church = coachingChurchId ? churchMap.get(coachingChurchId) : null;
+      const profileChurch = profile.church_id ? churchMap.get(profile.church_id) : null;
+      const group = profile.group_id ? groupMap.get(profile.group_id) : null;
 
       return {
         id: profile.id,
@@ -2627,8 +2700,12 @@ export async function getAdminCoachingGenealogy(
         countryCode: country?.code ?? null,
         organizationId: profile.organization_id,
         organizationName: organization?.name ?? null,
-        churchId: profile.church_id,
+        churchId: coachingChurchId,
         churchName: church?.name ?? null,
+        groupId: group?.id ?? null,
+        groupName: group?.name ?? null,
+        profileChurchId: profile.church_id,
+        profileChurchName: profileChurch?.name ?? null,
         activeCoachCount: incomingCounts.get(profile.id) ?? 0,
         activeCoacheeCount: outgoingCounts.get(profile.id) ?? 0,
       };

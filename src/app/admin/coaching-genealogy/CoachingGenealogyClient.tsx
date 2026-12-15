@@ -176,8 +176,16 @@ function SelectedNodePrintPanel({
               <dd>{countryLabel(selectedNode)}</dd>
             </div>
             <div>
-              <dt>교회</dt>
+              <dt>계보 소속</dt>
               <dd>{displayValue(selectedNode.churchName)}</dd>
+            </div>
+            <div>
+              <dt>그룹</dt>
+              <dd>{displayValue(selectedNode.groupName)}</dd>
+            </div>
+            <div>
+              <dt>소속 교회</dt>
+              <dd>{displayValue(selectedNode.profileChurchName)}</dd>
             </div>
             <div>
               <dt>역할</dt>
