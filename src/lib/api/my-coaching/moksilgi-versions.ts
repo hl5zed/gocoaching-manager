@@ -65,7 +65,7 @@ export async function getMoksilgiVersions(planId: string): Promise<
     .limit(20);
 
   if (error) {
-    console.error("[MOKSILGI_VERSIONS_FETCH_ERROR]", { message: error.message, code: error.code, details: error.details, hint: error.hint });
+    console.error("[MOKSILGI_VERSIONS_FETCH_ERROR]", { message: error.message, code: error.code, hint: error.hint });
     return { ok: false, error: "버전 이력을 불러올 수 없습니다." };
   }
 
@@ -99,7 +99,6 @@ export async function getLastApprovedVersion(planId: string): Promise<
     console.error("[MOKSILGI_APPROVED_VERSION_FETCH_ERROR]", {
       message: error.message,
       code: error.code,
-      details: error.details,
       hint: error.hint,
     });
     return { ok: false, error: "코치 승인 버전을 불러올 수 없습니다." };
@@ -141,7 +140,7 @@ export async function createMoksilgiVersion(input: CreateVersionInput): Promise<
     .single();
 
   if (error) {
-    console.error("[MOKSILGI_CREATE_VERSION_ERROR]", { message: error.message, code: error.code, details: error.details, hint: error.hint });
+    console.error("[MOKSILGI_CREATE_VERSION_ERROR]", { message: error.message, code: error.code, hint: error.hint });
     return { ok: false, error: "버전을 저장할 수 없습니다." };
   }
 

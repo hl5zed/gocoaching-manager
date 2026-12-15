@@ -965,7 +965,6 @@ export async function softDeleteMonthlyReflection(
   if (error) {
     console.error("[MONTHLY_REFLECTION_SOFT_DELETE_FAILED]", {
       code: error.code,
-      details: error.details,
       message: error.message,
     });
     return {

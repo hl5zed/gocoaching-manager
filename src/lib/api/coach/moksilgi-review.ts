@@ -1,5 +1,6 @@
 import { getSession } from "@/lib/auth/getSession";
 import { getVerifiedProfileId } from "@/lib/auth/verified-identity";
+import { toSafeDbErrorLog } from "@/lib/logging/safe-db-error";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
 import type {
@@ -189,7 +190,7 @@ export async function getCoachMoksilgiPlanStatus(
     .limit(20);
 
   if (reviewsError) {
-    console.error("[COACH_REVIEW_FETCH_FAILED]", reviewsError);
+    console.error("[COACH_REVIEW_FETCH_FAILED]", toSafeDbErrorLog(reviewsError));
     return { ok: false, error: "피드백 이력을 불러올 수 없습니다." };
   }
 
@@ -259,7 +260,7 @@ export async function createCoachReview(
   });
 
   if (insertError) {
-    console.error("[COACH_REVIEW_INSERT_FAILED]", insertError);
+    console.error("[COACH_REVIEW_INSERT_FAILED]", toSafeDbErrorLog(insertError));
     return { ok: false, error: "피드백을 저장할 수 없습니다." };
   }
 
@@ -284,7 +285,7 @@ export async function createCoachReview(
     .is("deleted_at", null);
 
   if (updateError) {
-    console.error("[COACH_REVIEW_PLAN_UPDATE_FAILED]", updateError);
+    console.error("[COACH_REVIEW_PLAN_UPDATE_FAILED]", toSafeDbErrorLog(updateError));
     // 피드백은 저장됐으므로 ok 반환 (plan 상태 업데이트 실패는 무시)
   }
 

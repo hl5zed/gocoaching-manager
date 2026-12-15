@@ -97,7 +97,6 @@ function logMonthlyDeleteFailure(
   console.error("[MONTHLY_REFLECTION_DELETE_FAILED]", {
     reason,
     currentProfileIdExists: Boolean(metadata.currentProfileId),
-    details: metadata.details,
     id: metadata.id,
     message: metadata.message,
     code: metadata.code,

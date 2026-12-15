@@ -1,5 +1,6 @@
 import { getSession } from "@/lib/auth/getSession";
 import { getVerifiedProfileId } from "@/lib/auth/verified-identity";
+import { toSafeDbErrorLog } from "@/lib/logging/safe-db-error";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import type { MoksilgiReviewStatus } from "@/types/database";
 
@@ -72,7 +73,7 @@ export async function getMyMoksilgiCoachReviews(
   const { data: reviewsRaw, error: reviewsError } = reviewsResult;
 
   if (reviewsError) {
-    console.error("[COACHEE_REVIEWS_FETCH_FAILED]", reviewsError);
+    console.error("[COACHEE_REVIEWS_FETCH_FAILED]", toSafeDbErrorLog(reviewsError));
     return { ok: false, error: "코치 피드백을 불러올 수 없습니다." };
   }
 

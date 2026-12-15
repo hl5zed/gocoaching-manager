@@ -97,7 +97,6 @@ function logDailyDeleteFailure(
   console.error("[DAILY_RECORD_DELETE_FAILED]", {
     reason,
     currentProfileIdExists: Boolean(metadata.currentProfileId),
-    details: metadata.details,
     id: metadata.id,
     message: metadata.message,
     code: metadata.code,

@@ -171,7 +171,6 @@ async function getDbCurrentProfileId(
   if (error) {
     console.error("[SPIRITUAL_COMPANION_CURRENT_PROFILE_RPC_FAILED]", {
       code: error.code,
-      details: error.details,
       hint: error.hint,
       message: error.message,
     });
@@ -323,7 +322,6 @@ export async function GET() {
   if (error) {
     console.error("[SPIRITUAL_COMPANION_MESSAGES_QUERY_FAILED]", {
       code: error.code,
-      details: error.details,
       message: error.message,
       routeProfileId: profileContext.routeProfileId,
       dbCurrentProfileId: profileContext.dbCurrentProfileId,
@@ -447,7 +445,6 @@ export async function POST(request: Request) {
   if (userMessageError) {
     console.error("[SPIRITUAL_COMPANION_USER_MESSAGE_INSERT_FAILED]", {
       code: userMessageError.code,
-      details: userMessageError.details,
       message: userMessageError.message,
       routeProfileId: profileContext.routeProfileId,
       dbCurrentProfileId: profileContext.dbCurrentProfileId,
@@ -485,7 +482,6 @@ export async function POST(request: Request) {
       "[SPIRITUAL_COMPANION_ASSISTANT_MESSAGE_INSERT_FAILED]",
       {
         code: assistantMessageError.code,
-        details: assistantMessageError.details,
         message: assistantMessageError.message,
         routeProfileId: profileContext.routeProfileId,
         dbCurrentProfileId: profileContext.dbCurrentProfileId,

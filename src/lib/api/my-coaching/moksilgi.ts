@@ -1,6 +1,7 @@
 import { getSession } from "@/lib/auth/getSession";
 import { getVerifiedProfileId } from "@/lib/auth/verified-identity";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { toSafeDbErrorLog } from "@/lib/logging/safe-db-error";
 import { createMoksilgiVersion } from "./moksilgi-versions";
 import {
   getMoksilgiAreaTemplates,
@@ -571,9 +572,9 @@ async function createCurrentPlanVersionSnapshot({
   if (planResult.error || areasResult.error || detailGoalsResult.error) {
     console.error("[MOKSILGI_VERSION_SNAPSHOT_FETCH_FAILED]", {
       planId,
-      planError: planResult.error,
-      areasError: areasResult.error,
-      detailGoalsError: detailGoalsResult.error,
+      planError: toSafeDbErrorLog(planResult.error),
+      areasError: toSafeDbErrorLog(areasResult.error),
+      detailGoalsError: toSafeDbErrorLog(detailGoalsResult.error),
     });
     return;
   }
@@ -1162,7 +1163,7 @@ export async function deleteMyMoksilgiDetailGoal(
       detailGoalId,
       planId: plan.id,
       areaId,
-      error,
+      error: toSafeDbErrorLog(error),
     });
     return {
       ok: false,
@@ -1414,7 +1415,7 @@ export async function applyMyMoksilgiAreaTemplate(
         planId: plan.id,
         expected: changedRows.length,
         saved: savedRows?.length ?? 0,
-        error,
+        error: toSafeDbErrorLog(error),
       });
       return {
         ok: false,

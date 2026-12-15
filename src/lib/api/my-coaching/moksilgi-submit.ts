@@ -1,5 +1,6 @@
 import { getSession } from "@/lib/auth/getSession";
 import { getVerifiedProfileId } from "@/lib/auth/verified-identity";
+import { toSafeDbErrorLog } from "@/lib/logging/safe-db-error";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
 import { createMoksilgiVersion } from "./moksilgi-versions";
@@ -87,7 +88,7 @@ export async function submitMoksilgiToCoach(
     .maybeSingle();
 
   if (updateError) {
-    console.error("[MOKSILGI_SUBMIT_UPDATE_FAILED]", updateError);
+    console.error("[MOKSILGI_SUBMIT_UPDATE_FAILED]", toSafeDbErrorLog(updateError));
     return { ok: false, error: "제출에 실패했습니다." };
   }
 
