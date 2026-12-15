@@ -1,10 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { createServerClient } from "@supabase/ssr";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import {
-  getRolesByProfileId,
-  serializeVerifiedRoles,
-} from "@/lib/auth/get-user-roles";
+import { serializeVerifiedRoles } from "@/lib/auth/get-user-roles";
 import { hasRole } from "@/lib/auth/has-role";
 import {
   AUTH_EMAIL_HEADER,
@@ -295,38 +292,81 @@ function getRoleErrorResponse(request: NextRequest) {
     : createUnauthorizedRedirect(request);
 }
 
+type ProfileMiddlewareRow = {
+  id: string;
+  status: ProfileStatus;
+  preferred_locale: string | null;
+};
+
+type ProfileMiddlewareResult =
+  | { ok: true; context: ProfileMiddlewareContext; roles: UserRole[] | null }
+  | { ok: false };
+
+function toProfileMiddlewareContext(row: ProfileMiddlewareRow): ProfileMiddlewareContext {
+  const preferredLocale = isActiveLocale(row.preferred_locale)
+    ? row.preferred_locale
+    : null;
+
+  return {
+    profileId: row.id,
+    status: row.status ?? null,
+    preferredLocale,
+  };
+}
+
+/**
+ * profile 조회. includeRoles 이면 활성 역할을 같은 요청에 함께 불러온다(role_gate 경로의 왕복 1회 절약).
+ * 역할 필터는 getRolesByProfileId 와 같다: status=active, is_active, 삭제 안 됨, 만료 안 됨.
+ */
 async function getProfileForMiddleware(
   supabase: SupabaseClient<Database>,
   authUserId: string,
-): Promise<{ ok: true; context: ProfileMiddlewareContext } | { ok: false }> {
+  includeRoles: boolean,
+): Promise<ProfileMiddlewareResult> {
+  if (!includeRoles) {
+    const { data, error } = await supabase
+      .from("profiles")
+      .select("id, status, preferred_locale")
+      .eq("auth_user_id", authUserId)
+      .neq("status", "anonymized")
+      .is("deleted_at", null)
+      .maybeSingle();
+
+    if (error || !data) {
+      return { ok: false };
+    }
+
+    return {
+      ok: true,
+      context: toProfileMiddlewareContext(data as ProfileMiddlewareRow),
+      roles: null,
+    };
+  }
+
   const { data, error } = await supabase
     .from("profiles")
-    .select("id, status, preferred_locale")
+    .select("id, status, preferred_locale, user_roles!user_roles_profile_id_fkey(role)")
     .eq("auth_user_id", authUserId)
     .neq("status", "anonymized")
     .is("deleted_at", null)
+    .eq("user_roles.status", "active")
+    .eq("user_roles.is_active", true)
+    .is("user_roles.deleted_at", null)
+    .or(`expires_at.is.null,expires_at.gt.${new Date().toISOString()}`, {
+      referencedTable: "user_roles",
+    })
     .maybeSingle();
 
   if (error || !data) {
     return { ok: false };
   }
 
-  const row = data as {
-    id: string;
-    status: ProfileStatus;
-    preferred_locale: string | null;
-  };
-  const preferredLocale = isActiveLocale(row.preferred_locale)
-    ? row.preferred_locale
-    : null;
+  const roleRows = (data.user_roles ?? []) as { role: UserRole }[];
 
   return {
     ok: true,
-    context: {
-      profileId: row.id,
-      status: row.status ?? null,
-      preferredLocale,
-    },
+    context: toProfileMiddlewareContext(data as ProfileMiddlewareRow),
+    roles: roleRows.map((roleRow) => roleRow.role),
   };
 }
 
@@ -402,13 +442,17 @@ export async function proxy(request: NextRequest) {
     return buildAuthOnlyResponse(requestHeaders, getResponse(), user);
   }
 
-  const profileForMiddleware = await getProfileForMiddleware(supabase, user.id);
+  const profileForMiddleware = await getProfileForMiddleware(
+    supabase,
+    user.id,
+    authRequirement === "role_gate",
+  );
 
   if (!profileForMiddleware.ok) {
     return getRoleErrorResponse(request);
   }
 
-  const { context } = profileForMiddleware;
+  const { context, roles: userRoles } = profileForMiddleware;
 
   if (
     context.status !== null &&
@@ -438,23 +482,17 @@ export async function proxy(request: NextRequest) {
     );
   }
 
-  try {
-    const userRoles = await getRolesByProfileId(supabase, context.profileId);
-
-    if (!hasRole(userRoles, allowedRoles)) {
-      return getRoleErrorResponse(request);
-    }
-
-    return buildProfileAuthorizedResponse(
-      requestHeaders,
-      getResponse(),
-      user,
-      context,
-      userRoles,
-    );
-  } catch {
+  if (!userRoles || !hasRole(userRoles, allowedRoles)) {
     return getRoleErrorResponse(request);
   }
+
+  return buildProfileAuthorizedResponse(
+    requestHeaders,
+    getResponse(),
+    user,
+    context,
+    userRoles,
+  );
 }
 
 export const config = {
