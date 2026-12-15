@@ -1,7 +1,12 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
 import type { MyProfileResult } from "@/lib/api/profile/me";
-import { formatScope, getRoleLabel, getStatusLabel } from "@/lib/ui/labels";
+import {
+  formatScope,
+  getRoleLabel,
+  getScopeTypeLabel,
+  getStatusLabel,
+} from "@/lib/ui/labels";
 
 function formatDateTime(value: string | null) {
   if (!value) return null;
@@ -261,7 +266,9 @@ export function ProfileView({
                         {getRoleLabel(role.role)}
                       </span>
                       <span className="flex-1 text-ink-base">
-                        {formatScope(role.scope_type, role.scope_id)}
+                        {role.scope_name
+                          ? `${getScopeTypeLabel(role.scope_type)}: ${role.scope_name}`
+                          : formatScope(role.scope_type, role.scope_id)}
                       </span>
                       <span className="text-xs text-ink-muted">
                         {getStatusLabel(role.status)}

@@ -1,4 +1,5 @@
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { createSupabaseServiceClient } from "@/lib/supabase/service";
 import { getSession } from "@/lib/auth/getSession";
 import { getVerifiedProfileId } from "@/lib/auth/verified-identity";
 import type { ProfileRow, ScopeType, UserRole } from "@/types/database";
@@ -7,6 +8,8 @@ export type MyProfileRole = {
   role: UserRole;
   scope_type: ScopeType;
   scope_id: string | null;
+  // 표시 전용 범위 이름 (조회 실패 시 null). 권한 판정에는 사용하지 않는다.
+  scope_name: string | null;
   status: "active";
   assigned_at: string;
 };
@@ -91,6 +94,94 @@ type RoleRecord = {
   is_active: boolean;
   expires_at: string | null;
 };
+
+type ServiceSupabaseClient = NonNullable<
+  ReturnType<typeof createSupabaseServiceClient>["client"]
+>;
+
+type NameTable = "regions" | "organizations" | "churches" | "groups";
+
+const SCOPE_NAME_TABLES: Partial<Record<ScopeType, NameTable>> = {
+  region: "regions",
+  organization: "organizations",
+  church: "churches",
+  group: "groups",
+};
+
+function scopeIdsOf(roles: RoleRecord[], scopeType: ScopeType): string[] {
+  const ids = new Set<string>();
+  for (const r of roles) {
+    if (r.scope_type === scopeType && r.scope_id) ids.add(r.scope_id);
+  }
+  return Array.from(ids);
+}
+
+// 역할 범위 ID -> 표시 이름. 표시 전용이며 실패해도 ID 표시로 대체된다.
+// 기관·국가 테이블 RLS가 본인 소속만 허용하므로 서버 전용 클라이언트로 읽는다.
+// 조회 대상은 본인의 활성 역할 scope_id 뿐이며, 이름 외 컬럼은 읽지 않는다.
+async function loadRoleScopeNames(
+  client: ServiceSupabaseClient,
+  roles: RoleRecord[],
+): Promise<Map<string, string>> {
+  const names = new Map<string, string>();
+  const tableEntries = Object.entries(SCOPE_NAME_TABLES) as Array<
+    [ScopeType, NameTable]
+  >;
+  const countryIds = scopeIdsOf(roles, "country");
+  const coachIds = scopeIdsOf(roles, "coach");
+
+  const [countryResult, coachResult, tableResults] = await Promise.all([
+    countryIds.length > 0
+      ? client.from("countries").select("id, name, code").in("id", countryIds)
+      : Promise.resolve({ data: null, error: null }),
+    coachIds.length > 0
+      ? client
+          .from("profiles")
+          .select("id, full_name, display_name")
+          .in("id", coachIds)
+      : Promise.resolve({ data: null, error: null }),
+    Promise.all(
+      tableEntries.map(([scopeType, table]) => {
+        const ids = scopeIdsOf(roles, scopeType);
+        return ids.length > 0
+          ? client.from(table).select("id, name").in("id", ids)
+          : Promise.resolve({ data: null, error: null });
+      }),
+    ),
+  ]);
+
+  for (const row of (countryResult.data ?? []) as Array<{
+    id: string;
+    name: string | null;
+    code: string | null;
+  }>) {
+    const name = row.name?.trim();
+    if (name) {
+      names.set(`country:${row.id}`, row.code ? `${name} (${row.code})` : name);
+    }
+  }
+
+  for (const row of (coachResult.data ?? []) as Array<{
+    id: string;
+    full_name: string | null;
+    display_name: string | null;
+  }>) {
+    const name = row.full_name?.trim() || row.display_name?.trim();
+    if (name) names.set(`coach:${row.id}`, name);
+  }
+
+  tableEntries.forEach(([scopeType], index) => {
+    for (const row of (tableResults[index]?.data ?? []) as Array<{
+      id: string;
+      name: string | null;
+    }>) {
+      const name = row.name?.trim();
+      if (name) names.set(`${scopeType}:${row.id}`, name);
+    }
+  });
+
+  return names;
+}
 
 type ProfilePerformanceLogger = {
   mark: (stage: string, resultCount?: number) => void;
@@ -214,6 +305,16 @@ export async function getMyProfile(
 
     perf?.mark("profile.roles_query", roles.length);
 
+    let scopeNames = new Map<string, string>();
+    try {
+      const { client: serviceClient } = createSupabaseServiceClient();
+      if (serviceClient) {
+        scopeNames = await loadRoleScopeNames(serviceClient, roles);
+      }
+    } catch {
+      // 이름 조회 실패 시 기존처럼 ID로 표시한다.
+    }
+
     return {
       ok: true,
       data: {
@@ -229,6 +330,9 @@ export async function getMyProfile(
           role: role.role,
           scope_type: role.scope_type,
           scope_id: role.scope_id,
+          scope_name: role.scope_id
+            ? scopeNames.get(`${role.scope_type}:${role.scope_id}`) ?? null
+            : null,
           status: "active" as const,
           assigned_at: role.granted_at,
         })),
