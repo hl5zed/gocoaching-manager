@@ -1,6 +1,8 @@
+import type { SupabaseClient } from "@supabase/supabase-js";
 import { NextResponse } from "next/server";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
+import type { Database } from "@/types/database";
 
 /** DB 번역 JSON — Cache-Control과 함께 1시간 revalidate */
 export const revalidate = 3600;
@@ -8,6 +10,8 @@ export const revalidate = 3600;
 const cacheHeaders = {
   "Cache-Control": "public, max-age=3600, stale-while-revalidate=86400",
 };
+
+type I18nSupabaseClient = SupabaseClient<Database>;
 
 type RouteContext = {
   params: Promise<{
@@ -54,7 +58,7 @@ function notFoundResponse() {
 }
 
 async function getActiveLanguageCodes(
-  supabase: any,
+  supabase: I18nSupabaseClient,
   requestedLanguage: string,
 ) {
   const languageCodes = Array.from(new Set([requestedLanguage, "en", "ko"]));
@@ -75,12 +79,12 @@ async function getActiveLanguageCodes(
 }
 
 async function getTranslationsForLanguage(
-  supabase: any,
+  supabase: I18nSupabaseClient,
   namespaceId: string,
   languageCode: string,
 ): Promise<TranslationLookupResult> {
-  const translationKeysTable = supabase.from("translation_keys") as any;
-  const translationValuesTable = supabase.from("translation_values") as any;
+  const translationKeysTable = supabase.from("translation_keys");
+  const translationValuesTable = supabase.from("translation_values");
 
   const { data: keys, error: keysError } = await translationKeysTable
     .select("id, key")
