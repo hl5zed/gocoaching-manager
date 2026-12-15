@@ -8,6 +8,10 @@ import {
   type CoachMakerMoksilgiDashboardAttentionRow,
   type CoachMakerMoksilgiDashboardSummaryData,
 } from "@/lib/api/coach-maker/coach-stats";
+import {
+  getCoachMakerMoksilgiProgress,
+  type CoachMakerMoksilgiProgressRow,
+} from "@/lib/api/coach-maker/moksilgi-progress";
 import { PageHeader } from "@/components/layout";
 import { I18nText } from "@/lib/i18n/I18nProvider";
 import { ActionMemoDrafts, ActionMemoTaskSummary } from "./ActionMemoDrafts";
@@ -311,6 +315,83 @@ function QuickCheckSection({
   );
 }
 
+function MemberRecordsSection({
+  errorMessage,
+  rows,
+  year,
+}: {
+  errorMessage: string | null;
+  rows: CoachMakerMoksilgiProgressRow[];
+  year: number;
+}) {
+  return (
+    <section
+      className="mt-8 rounded-card border border-line-base bg-surface-card p-4 sm:p-6"
+      id="member-records"
+    >
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <p className="text-sm font-medium text-ink-faint">{year}년 목실기</p>
+          <h2 className="mt-1 text-xl font-semibold text-ink-strong">
+            코치이 목실기 바로 보기
+          </h2>
+          <p className="mt-2 text-sm leading-6 text-ink-muted">
+            확인할 수 있는 코치이 {rows.length}명입니다. 기록 보기를 누르면 해당 코치이의 목실기 기록으로 바로 이동합니다.
+          </p>
+        </div>
+        <Link
+          className="inline-flex w-full justify-center rounded-md border border-line-base bg-surface-card px-4 py-2 text-sm font-semibold text-ink-base hover:bg-surface-sunken sm:w-auto"
+          href={`/coach-maker/moksilgi-progress?year=${year}`}
+        >
+          <I18nText k="moksilgi.viewOverallProgress" fallback="전체 목실기 현황 보기" />
+        </Link>
+      </div>
+
+      {errorMessage ? (
+        <p className="mt-5 rounded-control border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
+          {errorMessage}
+        </p>
+      ) : rows.length === 0 ? (
+        <p className="mt-5 rounded-md border border-line-base bg-surface-app px-4 py-5 text-center text-sm text-ink-faint">
+          확인할 수 있는 코치이 목실기가 없습니다.
+        </p>
+      ) : (
+        <ul className="mt-5 grid max-h-[28rem] gap-3 overflow-y-auto pr-1 sm:grid-cols-2 xl:grid-cols-3">
+          {[...rows]
+            .sort((left, right) => personName(left).localeCompare(personName(right), "ko"))
+            .map((row) => (
+            <li
+              className="flex items-center justify-between gap-3 rounded-control border border-line-soft bg-surface-app px-3 py-3"
+              key={row.plan_id}
+            >
+              <div className="min-w-0">
+                <p className="truncate font-semibold text-ink-strong">{personName(row)}</p>
+                {row.email ? (
+                  <p className="truncate text-xs text-ink-faint">{row.email}</p>
+                ) : null}
+                <p className="mt-1 truncate text-xs text-ink-muted">
+                  {[row.organization_name, row.church_name]
+                    .map((value) => value?.trim())
+                    .filter(Boolean)
+                    .join(" / ") || "-"}{" "}
+                  · {displayOptional(row.region_name, "-")}
+                </p>
+              </div>
+              <Link
+                aria-label={`${personName(row)} 목실기 기록 보기`}
+                className="inline-flex shrink-0 rounded-control border border-line-base bg-surface-card px-3 py-1.5 text-sm font-medium text-ink-base hover:bg-surface-sunken"
+                href={`/coach-maker/moksilgi-progress/${encodeURIComponent(row.plan_id)}?year=${year}`}
+              >
+                기록 보기
+              </Link>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
 function CoachStatsSection({
   data,
 }: {
@@ -577,9 +658,11 @@ function QuickLinksSection({
 
 export default async function CoachMakerPage() {
   const currentYear = new Date().getFullYear();
-  const [coachStatsResult, moksilgiSummaryResult] = await Promise.all([
+  const [coachStatsResult, moksilgiSummaryResult, progressResult] = await Promise.all([
     getCoachMakerCoachStats(),
     getCoachMakerMoksilgiDashboardSummary(currentYear),
+    // 코치이 목실기 바로 보기: 전체 목실기 현황 목록과 같은 조회·범위를 쓴다.
+    getCoachMakerMoksilgiProgress({ year: currentYear }),
   ]);
 
   if (moksilgiSummaryResult.error?.code === "UNAUTHORIZED") {
@@ -657,6 +740,16 @@ export default async function CoachMakerPage() {
                 {coachStatsResult.error.message}
               </section>
             ) : null}
+
+            <MemberRecordsSection
+              errorMessage={
+                progressResult.error
+                  ? "코치이 목록을 불러오지 못했습니다. 전체 목실기 현황 보기에서 확인해 주세요."
+                  : null
+              }
+              rows={progressResult.data?.printRows ?? []}
+              year={moksilgiSummaryResult.data.year}
+            />
 
             <QuickCheckSection
               attention={attention}
