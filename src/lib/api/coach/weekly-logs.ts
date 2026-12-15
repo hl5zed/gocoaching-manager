@@ -186,6 +186,8 @@ export async function getCoachWeeklyLogs(): Promise<GetCoachWeeklyLogsResult> {
       "id, relationship_id, coachee_profile_id, week_start, week_end, status, version, submitted_at, created_at, updated_at",
     )
     .in("relationship_id", relationshipIds)
+    // DB 규칙(RLS)과 같이 코치에게는 제출된 기록만 보여 준다.
+    .eq("status", "submitted")
     .is("deleted_at", null)
     .order("submitted_at", { ascending: false, nullsFirst: false })
     .order("created_at", { ascending: false });
@@ -200,7 +202,13 @@ export async function getCoachWeeklyLogs(): Promise<GetCoachWeeklyLogsResult> {
     };
   }
 
-  const weeklyLogs = (logs ?? []) as WeeklyLogRow[];
+  // 기록의 코치이가 관계의 코치이와 같은 경우만 남긴다(DB 규칙과 같은 기준).
+  const coacheeByRelationship = new Map(
+    rels.map((relationship) => [relationship.id, relationship.coachee_profile_id]),
+  );
+  const weeklyLogs = ((logs ?? []) as WeeklyLogRow[]).filter(
+    (log) => coacheeByRelationship.get(log.relationship_id) === log.coachee_profile_id,
+  );
 
   if (weeklyLogs.length === 0) {
     return { data: [], error: null };

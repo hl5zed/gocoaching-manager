@@ -186,6 +186,8 @@ export async function getCoachWeeklyLogDetail(
       "id, relationship_id, coachee_profile_id, week_start, week_end, gratitude, prayer_request, progress_summary, difficulty, message_to_coach, status, version, submitted_at, created_at, updated_at",
     )
     .eq("id", logId)
+    // DB 규칙(RLS)과 같이 코치에게는 제출된 기록만 보여 준다.
+    .eq("status", "submitted")
     .is("deleted_at", null)
     .maybeSingle();
 
@@ -215,6 +217,8 @@ export async function getCoachWeeklyLogDetail(
     .select("id, relationship_type, status, scope_type, scope_id")
     .eq("id", weeklyLogRow.relationship_id)
     .eq("coach_profile_id", profileId)
+    .eq("coachee_profile_id", weeklyLogRow.coachee_profile_id)
+    .eq("status", "active")
     .is("deleted_at", null)
     .maybeSingle();
 
