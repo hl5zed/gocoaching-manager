@@ -105,6 +105,9 @@ function getFilterSummary(
     data.churchStats.find(
       (churchItem) => churchItem.churchId === data.filters.churchId,
     ) ?? null;
+  const group =
+    data.groupStats.find((groupItem) => groupItem.groupId === data.filters.groupId) ??
+    null;
   const generation =
     data.generationStats.find(
       (generationItem) =>
@@ -120,7 +123,9 @@ function getFilterSummary(
         : t("common.all", "전체")
     }`,
     `${t("genealogy.filterRegion", "지역")}: ${region?.regionName ?? t("common.all", "전체")}`,
-    `${t("genealogy.filterChurch", "교회")}: ${church?.churchName ?? t("common.all", "전체")}`,
+    `${t("genealogy.filterChurch", "교회")}: ${church?.churchName ?? t("common.all", "전체")}${
+      group ? ` · ${t("genealogy.filterGroup", "그룹")}: ${group.groupName}` : ""
+    }`,
     `${t("genealogy.filterGeneration", "세대")}: ${generation?.label ?? t("common.all", "전체")}`,
   ].join(" / ");
 }
@@ -249,6 +254,15 @@ export function CoachingGenealogyClient({
   const selectedChurchOption = churchOptions.find(
     (church) => church.churchId === data.filters.churchId,
   );
+  const selectedGroupOption = data.groupStats.find(
+    (group) => group.groupId === data.filters.groupId,
+  );
+  // 교회 메뉴 값: "church:<id>" 또는 "group:<id>"
+  const churchMenuValue = data.filters.groupId
+    ? `group:${data.filters.groupId}`
+    : data.filters.churchId
+      ? `church:${data.filters.churchId}`
+      : "";
   const selectedGenerationOption = generationOptions.find(
     (generation) =>
       generation.generationNumber === data.filters.generationNumber,
@@ -265,6 +279,9 @@ export function CoachingGenealogyClient({
     selectedChurchOption
       ? { key: "churchId", label: selectedChurchOption.churchName }
       : null,
+    selectedGroupOption
+      ? { key: "groupId", label: selectedGroupOption.groupName }
+      : null,
     selectedGenerationOption
       ? { key: "generationNumber", label: selectedGenerationOption.label }
       : null,
@@ -277,6 +294,36 @@ export function CoachingGenealogyClient({
       params.set(key, value);
     } else {
       params.delete(key);
+    }
+
+    // 교회가 바뀌거나 지워지면 그 교회 안의 그룹 선택도 지운다.
+    if (key === "churchId") {
+      params.delete("groupId");
+    }
+
+    params.set("view", view);
+    params.delete("selectedNodeId");
+    router.push(`${pathname}?${params.toString()}`);
+  }
+
+  function updateChurchMenu(value: string) {
+    const params = new URLSearchParams(searchParams.toString());
+    const [kind, id] = value.split(":");
+    const group =
+      kind === "group"
+        ? data.groupStats.find((groupItem) => groupItem.groupId === id)
+        : null;
+
+    params.delete("churchId");
+    params.delete("groupId");
+
+    if (kind === "church" && id) {
+      params.set("churchId", id);
+    } else if (group) {
+      if (group.churchId) {
+        params.set("churchId", group.churchId);
+      }
+      params.set("groupId", group.groupId);
     }
 
     params.set("view", view);
@@ -964,15 +1011,22 @@ export function CoachingGenealogyClient({
             <select
               className="mt-2 w-full rounded-md border border-line-base bg-surface-card px-3 py-2 text-sm"
               id="church-filter"
-              onChange={(event) => updateFilter("churchId", event.target.value)}
-              value={data.filters.churchId ?? ""}
+              onChange={(event) => updateChurchMenu(event.target.value)}
+              value={churchMenuValue}
             >
               <option value="">{t("common.all", "전체")}</option>
-              {churchOptions.map((church) => (
-                <option key={church.churchId} value={church.churchId ?? ""}>
+              {churchOptions.flatMap((church) => [
+                <option key={`church:${church.churchId}`} value={`church:${church.churchId}`}>
                   {church.churchName}
-                </option>
-              ))}
+                </option>,
+                ...data.groupStats
+                  .filter((group) => group.churchId === church.churchId)
+                  .map((group) => (
+                    <option key={`group:${group.groupId}`} value={`group:${group.groupId}`}>
+                      {`   └ ${group.groupName}`}
+                    </option>
+                  )),
+              ])}
             </select>
           </div>
 

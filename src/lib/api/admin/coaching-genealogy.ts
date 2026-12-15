@@ -257,6 +257,14 @@ export type ChurchStat = {
   generationBreakdown: GenerationBreakdownItem[];
 };
 
+/** 교회 메뉴에서 교회 아래에 들여쓰기로 보여 줄 그룹 */
+export type GroupStat = {
+  groupId: string;
+  groupName: string;
+  churchId: string | null;
+  profileCount: number;
+};
+
 export type MapMarker = {
   markerType: "country" | "region" | "church";
   id: string | null;
@@ -304,6 +312,8 @@ export type GenealogyFilters = {
   regionId: string | null;
   organizationId: string | null;
   churchId: string | null;
+  /** 계보 소속 교회 안의 그룹. 선택하면 그 그룹 회원이 포함된 관계만 보인다. */
+  groupId: string | null;
   generationNumber: number | null;
   coachProfileId: string | null;
   q: string | null;
@@ -369,6 +379,7 @@ export type CoachingGenealogyData = {
   countryStats: CountryStat[];
   regionStats: RegionStat[];
   churchStats: ChurchStat[];
+  groupStats: GroupStat[];
   mapMarkers: MapMarker[];
   filters: GenealogyFilters;
   diagnostics: GenealogyDiagnostics;
@@ -728,6 +739,7 @@ export function parseGenealogyFilters(
     regionId: normalizeId(searchParams.get("regionId")),
     organizationId: normalizeId(searchParams.get("organizationId")),
     churchId: normalizeId(searchParams.get("churchId")),
+    groupId: normalizeId(searchParams.get("groupId")),
     generationNumber: parseGenerationNumber(searchParams.get("generationNumber")),
     coachProfileId: normalizeId(searchParams.get("coachProfileId")),
     q: normalizeText(searchParams.get("q")),
@@ -753,6 +765,7 @@ function emptyData(filters: GenealogyFilters): CoachingGenealogyData {
     countryStats: [],
     regionStats: [],
     churchStats: [],
+    groupStats: [],
     mapMarkers: [],
     filters,
     diagnostics: {
@@ -1138,6 +1151,13 @@ function relationshipMatchesFilters(
   }
 
   if (
+    filters.groupId &&
+    !candidates.some((profile) => profile.group_id === filters.groupId)
+  ) {
+    return false;
+  }
+
+  if (
     filters.generationNumber &&
     !candidates.some(
       (profile) => profile.generation_number === filters.generationNumber,
@@ -1163,6 +1183,10 @@ function profileMatchesFilters(profile: ProfileRow, filters: GenealogyFilters) {
   }
 
   if (filters.churchId && coachingChurchIdOf(profile) !== filters.churchId) {
+    return false;
+  }
+
+  if (filters.groupId && profile.group_id !== filters.groupId) {
     return false;
   }
 
@@ -2800,6 +2824,22 @@ export async function getAdminCoachingGenealogy(
       };
     });
 
+    const groupStats = groupItems(
+      nodes.filter((node) => node.groupId),
+      (node) => node.groupId ?? "",
+    )
+      .map<GroupStat>(([groupId, groupNodes]) => {
+        const group = groupMap.get(groupId);
+
+        return {
+          groupId,
+          groupName: group?.name ?? groupNodes[0]?.groupName ?? "이름 없는 그룹",
+          churchId: group?.church_id ?? null,
+          profileCount: groupNodes.length,
+        };
+      })
+      .sort((a, b) => a.groupName.localeCompare(b.groupName, "ko"));
+
     const countryMarkers = countryStats.map<MapMarker>((stat) => {
       const coordinates = stat.countryCode
         ? COUNTRY_COORDINATES[stat.countryCode]
@@ -2929,6 +2969,7 @@ export async function getAdminCoachingGenealogy(
         countryStats,
         regionStats,
         churchStats,
+        groupStats,
         mapMarkers: [...countryMarkers, ...regionMarkers, ...churchMarkers],
         filters,
         diagnostics,

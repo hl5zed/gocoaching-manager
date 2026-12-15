@@ -33,6 +33,7 @@ function buildFilterParams(
     "regionId",
     "organizationId",
     "churchId",
+    "groupId",
     "generationNumber",
     "coachProfileId",
     "status",
