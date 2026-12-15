@@ -783,7 +783,7 @@ function DetailGoalForm({
       <TextArea form={formId} label={<I18nText k="myCoaching.moksilgi.detailGoal.description" fallback="세부 목표 설명" />} maxLength={3000} name={`${prefix}detail_description`} rows={3} value={detailGoal?.description} />
       <div className="grid gap-4 sm:grid-cols-3">
         <TextInput form={formId} label={<I18nText k="myCoaching.moksilgi.detailGoal.yearlyTarget" fallback="기간 목표량" />} name={`${prefix}annual_target`} type="number" value={detailGoal?.annual_target} />
-        <TextInput form={formId} label={<I18nText k="myCoaching.moksilgi.detailGoal.monthlyTarget" fallback="월 목표량" />} name={`${prefix}monthly_target`} placeholder="0.0" step="0.1" type="number" value={detailGoal?.monthly_target} />
+        <TextInput form={formId} label={<I18nText k="myCoaching.moksilgi.detailGoal.monthlyTarget" fallback="월 목표량" />} name={`${prefix}monthly_target`} placeholder="0.00" step="0.01" type="number" value={detailGoal?.monthly_target} />
         <TextInput
           form={formId}
           helpText="목록에서 고르거나 직접 입력하세요."
