@@ -88,13 +88,40 @@ function isDuplicateAuthUserError(error: PostgrestErrorLike | null) {
 }
 
 type SignupRequestsUpdateValues = {
-  status: "approved" | "rejected";
+  status?: "approved" | "rejected";
   rejected_reason?: string | null;
-  reviewed_by: string;
-  reviewed_at: string;
+  reviewed_by?: string;
+  reviewed_at?: string;
   created_profile_id?: string | null;
+  approval_claimed_at?: string | null;
+  approval_claimed_by?: string | null;
   updated_at: string;
 };
+
+type SignupRequestsUpdateFilter = {
+  eq: (
+    column: "id" | "status" | "approval_claimed_at",
+    value: string,
+  ) => SignupRequestsUpdateFilter;
+  is: (column: "deleted_at", value: null) => SignupRequestsUpdateFilter;
+  or: (filters: string) => SignupRequestsUpdateFilter;
+  select: (columns: string) => {
+    maybeSingle: () => Promise<{
+      data: { id: string } | null;
+      error: PostgrestErrorLike | null;
+    }>;
+  };
+};
+
+// 승인 선점(approval_claimed_at)이 이 시간보다 오래되면 만료로 보고
+// 다른 관리자가 다시 승인·반려할 수 있다(승인 도중 서버가 멈춘 경우 대비).
+const APPROVAL_CLAIM_TIMEOUT_MS = 5 * 60 * 1000;
+
+// "선점 없음 또는 만료된 선점" 조건(PostgREST or 필터).
+function unclaimedOrStaleFilter(nowMs: number) {
+  const staleBefore = new Date(nowMs - APPROVAL_CLAIM_TIMEOUT_MS).toISOString();
+  return `approval_claimed_at.is.null,approval_claimed_at.lt.${staleBefore}`;
+}
 
 function createSignupRequestsListTable(client: SupabaseClient<Database>) {
   return client.from("signup_requests") as unknown as {
@@ -143,30 +170,34 @@ function createSignupRequestsLookupTable(client: SupabaseClient<Database>) {
 
 function createSignupRequestsUpdateTable(client: SupabaseClient<Database>) {
   return client.from("signup_requests") as unknown as {
-    update: (values: SignupRequestsUpdateValues) => {
-      eq: (
-        column: "id" | "status",
-        value: string,
-      ) => {
-        eq: (
-          column: "id" | "status",
-          value: string,
-        ) => {
-          is: (
-            column: "deleted_at",
-            value: null,
-          ) => {
-            select: (columns: string) => {
-              maybeSingle: () => Promise<{
-                data: { id: string } | null;
-                error: PostgrestErrorLike | null;
-              }>;
-            };
-          };
-        };
-      };
-    };
+    update: (values: SignupRequestsUpdateValues) => SignupRequestsUpdateFilter;
   };
+}
+
+// 승인 실패 시 이번 승인이 잡은 선점만 푼다(다른 관리자의 새 선점은 건드리지 않음).
+async function releaseApprovalClaim(
+  client: SupabaseClient<Database>,
+  signupRequestId: string,
+  claimedAt: string,
+) {
+  const { error } = await createSignupRequestsUpdateTable(client)
+    .update({
+      approval_claimed_at: null,
+      approval_claimed_by: null,
+      updated_at: new Date().toISOString(),
+    })
+    .eq("id", signupRequestId)
+    .eq("status", "pending")
+    .eq("approval_claimed_at", claimedAt)
+    .select("id")
+    .maybeSingle();
+
+  if (error) {
+    logServerError(
+      "SIGNUP_REQUEST_CLAIM_RELEASE_FAILED",
+      `request ${signupRequestId}: ${error.message ?? ""}`,
+    );
+  }
 }
 
 function createProfileLookupTable(client: SupabaseClient<Database>) {
@@ -209,7 +240,58 @@ function createProfilesTable(client: SupabaseClient<Database>) {
 function createUserRolesTable(client: SupabaseClient<Database>) {
   return client.from("user_roles") as unknown as {
     insert: (values: UserRoleInsert) => Promise<{ error: PostgrestErrorLike | null }>;
+    delete: () => {
+      eq: (
+        column: "profile_id",
+        value: string,
+      ) => Promise<{ error: PostgrestErrorLike | null }>;
+    };
   };
+}
+
+// 승인 마지막 단계(신청 상태 변경)가 실패하면 — 예: 다른 관리자가 그 사이에
+// 반려를 확정한 경우 — 이번 승인에서 만든 역할·프로필·인증 계정을 되돌린다.
+// 앞 단계 삭제가 실패하면 뒤 단계는 건너뛴다(남은 데이터 서로 연결 유지).
+async function rollbackApprovedAccount(
+  client: SupabaseClient<Database>,
+  profileId: string,
+  authUserId: string,
+): Promise<boolean> {
+  const { error: roleDeleteError } = await createUserRolesTable(client)
+    .delete()
+    .eq("profile_id", profileId);
+
+  if (roleDeleteError) {
+    logServerError(
+      "SIGNUP_REQUEST_ROLLBACK_ROLE_FAILED",
+      `profile ${profileId}: ${roleDeleteError.message ?? ""}`,
+    );
+    return false;
+  }
+
+  const { error: profileDeleteError } = await createProfilesTable(client)
+    .delete()
+    .eq("id", profileId);
+
+  if (profileDeleteError) {
+    logServerError(
+      "SIGNUP_REQUEST_ROLLBACK_PROFILE_FAILED",
+      `profile ${profileId}: ${profileDeleteError.message ?? ""}`,
+    );
+    return false;
+  }
+
+  const { error: authDeleteError } = await client.auth.admin.deleteUser(authUserId);
+
+  if (authDeleteError) {
+    logServerError(
+      "SIGNUP_REQUEST_ROLLBACK_AUTH_FAILED",
+      `auth user ${authUserId}: ${authDeleteError.message ?? ""}`,
+    );
+    return false;
+  }
+
+  return true;
 }
 
 export async function getPendingSignupRequests(): Promise<
@@ -392,6 +474,47 @@ export async function approveSignupRequest({
     };
   }
 
+  // 계정을 만들기 전에 신청 건을 선점한다. 선점 중에는 다른 관리자의
+  // 승인·반려가 막힌다(5분 지나면 만료).
+  const claimNowMs = Date.now();
+  const claimedAt = new Date(claimNowMs).toISOString();
+  const { data: claimed, error: claimError } = await createSignupRequestsUpdateTable(client)
+    .update({
+      approval_claimed_at: claimedAt,
+      approval_claimed_by: admin.profile.id,
+      updated_at: claimedAt,
+    })
+    .eq("id", request.id)
+    .eq("status", "pending")
+    .is("deleted_at", null)
+    .or(unclaimedOrStaleFilter(claimNowMs))
+    .select("id")
+    .maybeSingle();
+
+  if (claimError) {
+    logServerError("SIGNUP_REQUEST_CLAIM_FAILED", claimError.message ?? "");
+    return {
+      ok: false,
+      error: {
+        status: 500,
+        code: "SIGNUP_REQUEST_CLAIM_FAILED",
+        message: "지금 가입 신청을 승인할 수 없습니다.",
+      },
+    };
+  }
+
+  if (!claimed) {
+    return {
+      ok: false,
+      error: {
+        status: 409,
+        code: "SIGNUP_REQUEST_NOT_PENDING",
+        message:
+          "다른 관리자가 이 가입 신청을 처리하는 중이거나 이미 처리했습니다. 새로고침 후 다시 확인해 주세요.",
+      },
+    };
+  }
+
   const { data: authData, error: authError } = await client.auth.admin.createUser({
     email: request.email,
     password: generateTemporaryPassword(),
@@ -404,6 +527,7 @@ export async function approveSignupRequest({
 
   if (authError || !authData.user) {
     logServerError("SIGNUP_REQUEST_AUTH_CREATE_FAILED", authError?.message ?? "");
+    await releaseApprovalClaim(client, request.id, claimedAt);
     return {
       ok: false,
       error: {
@@ -442,6 +566,7 @@ export async function approveSignupRequest({
   if (profileError || !profile) {
     logServerError("SIGNUP_REQUEST_PROFILE_CREATE_FAILED", profileError?.message ?? "");
     await client.auth.admin.deleteUser(authUserId);
+    await releaseApprovalClaim(client, request.id, claimedAt);
     return {
       ok: false,
       error: {
@@ -469,6 +594,7 @@ export async function approveSignupRequest({
     logServerError("SIGNUP_REQUEST_ROLE_CREATE_FAILED", roleError.message ?? "");
     await profilesTable.delete().eq("id", profileId);
     await client.auth.admin.deleteUser(authUserId);
+    await releaseApprovalClaim(client, request.id, claimedAt);
     return {
       ok: false,
       error: {
@@ -487,26 +613,50 @@ export async function approveSignupRequest({
       reviewed_by: admin.profile.id,
       reviewed_at: now,
       created_profile_id: profileId,
+      approval_claimed_at: null,
+      approval_claimed_by: null,
       updated_at: now,
     })
     .eq("id", request.id)
     .eq("status", "pending")
+    .eq("approval_claimed_at", claimedAt)
     .is("deleted_at", null)
     .select("id")
     .maybeSingle();
 
   if (updateError || !updated) {
+    // 행이 없으면 선점이 만료되어 다른 관리자가 처리한 경우다.
     logServerError(
       "SIGNUP_REQUEST_UPDATE_FAILED",
-      updateError?.message ?? "signup request row missing after update",
+      updateError?.message ??
+        "signup request claim was lost (expired and processed concurrently)",
     );
+
+    const rolledBack = await rollbackApprovedAccount(client, profileId, authUserId);
+    await releaseApprovalClaim(client, request.id, claimedAt);
+
+    if (!updateError) {
+      // 대기 중 조건에 맞는 행이 없음 = 그 사이 다른 관리자가 반려·승인함.
+      return {
+        ok: false,
+        error: {
+          status: 409,
+          code: "SIGNUP_REQUEST_NOT_PENDING",
+          message: rolledBack
+            ? "승인하는 사이 다른 관리자가 이 가입 신청을 처리했습니다. 만들던 계정은 취소했습니다. 새로고침 후 확인해 주세요."
+            : "승인하는 사이 다른 관리자가 이 가입 신청을 처리했습니다. 만들던 계정을 정리하지 못했으니 회원 목록을 확인해 주세요.",
+        },
+      };
+    }
+
     return {
       ok: false,
       error: {
         status: 500,
         code: "SIGNUP_REQUEST_UPDATE_FAILED",
-        message:
-          "가입 신청 상태 갱신 중 오류가 발생했습니다. 계정은 이미 생성되었습니다.",
+        message: rolledBack
+          ? "가입 신청 상태 갱신 중 오류가 발생해 만들던 계정을 취소했습니다. 다시 시도해 주세요."
+          : "가입 신청 상태 갱신 중 오류가 발생했고 만들던 계정을 정리하지 못했습니다. 회원 목록을 확인해 주세요.",
       },
     };
   }
@@ -561,11 +711,14 @@ export async function rejectSignupRequest({
       rejected_reason: reason,
       reviewed_by: admin.profile.id,
       reviewed_at: now,
+      approval_claimed_at: null,
+      approval_claimed_by: null,
       updated_at: now,
     })
     .eq("id", signupRequestId)
     .eq("status", "pending")
     .is("deleted_at", null)
+    .or(unclaimedOrStaleFilter(Date.now()))
     .select("id")
     .maybeSingle();
 
@@ -587,7 +740,8 @@ export async function rejectSignupRequest({
       error: {
         status: 409,
         code: "SIGNUP_REQUEST_NOT_PENDING",
-        message: "이미 처리된 가입 신청입니다. 새로고침 후 다시 시도해 주세요.",
+        message:
+          "다른 관리자가 이 가입 신청을 승인하는 중이거나 이미 처리했습니다. 새로고침 후 다시 확인해 주세요.",
       },
     };
   }

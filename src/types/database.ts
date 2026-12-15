@@ -1237,6 +1237,8 @@ type TablesMap = {
       reviewed_by: string | null;
       reviewed_at: string | null;
       created_profile_id: string | null;
+      approval_claimed_at: string | null;
+      approval_claimed_by: string | null;
       created_at: string;
       updated_at: string;
       deleted_at: string | null;
@@ -1259,6 +1261,8 @@ type TablesMap = {
       reviewed_by?: string | null;
       reviewed_at?: string | null;
       created_profile_id?: string | null;
+      approval_claimed_at?: string | null;
+      approval_claimed_by?: string | null;
       created_at?: string;
       updated_at?: string;
       deleted_at?: string | null;
@@ -1281,6 +1285,8 @@ type TablesMap = {
       reviewed_by?: string | null;
       reviewed_at?: string | null;
       created_profile_id?: string | null;
+      approval_claimed_at?: string | null;
+      approval_claimed_by?: string | null;
       created_at?: string;
       updated_at?: string;
       deleted_at?: string | null;
