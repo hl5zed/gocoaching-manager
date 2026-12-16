@@ -2157,6 +2157,16 @@ export type Database = {
           updated_at: string;
         }[];
       };
+      save_my_moksilgi_monthly_area_records: {
+        Args: {
+          p_plan_id: string;
+          p_area_id: string;
+          p_year: number;
+          p_month: number;
+          p_items: Json;
+        };
+        Returns: number;
+      };
     };
     Enums: GeneratedPublic["Enums"];
     CompositeTypes: GeneratedPublic["CompositeTypes"];

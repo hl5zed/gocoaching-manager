@@ -20,7 +20,7 @@ import { ProgressBar } from "@/components/ui/ProgressBar";
 import { I18nText } from "@/lib/i18n/I18nProvider";
 import {
   getMyMoksilgiMonthly,
-  saveMyMoksilgiMonthlyRecord,
+  saveMyMoksilgiMonthlyAreaRecords,
   type MoksilgiMonthlyArea,
   type MoksilgiMonthlySummary,
 } from "@/lib/api/my-coaching/moksilgi-monthly";
@@ -138,7 +138,8 @@ function monthlyAreaAnchorId(areaId: string) {
 }
 
 // 한 영역의 세부 목표 기록을 한 번에 저장한다.
-// 저장 규칙·소유권 검증은 기존 saveMyMoksilgiMonthlyRecord를 세부 목표마다 그대로 사용한다.
+// 소유권 확인·기록 저장·년 목표량·월별 요약을 한 트랜잭션으로 처리하므로
+// 일부만 저장되는 일이 없다(saveMyMoksilgiMonthlyAreaRecords).
 async function saveMonthlyAreaRecordsAction(formData: FormData) {
   "use server";
 
@@ -154,32 +155,34 @@ async function saveMonthlyAreaRecordsAction(formData: FormData) {
     ),
   ];
 
-  let failedCount = 0;
-  // 요약 재계산이 서로 겹치지 않도록 순서대로 저장한다.
-  for (const goalId of goalIds) {
+  const goals = goalIds.map((goalId) => {
     const prefix = monthlyGoalFieldPrefix(goalId);
     const goalFormData = new FormData();
-    goalFormData.set("detail_goal_id", goalId);
-    goalFormData.set("year", year);
-    goalFormData.set("month", month);
     for (const [key, value] of formData.entries()) {
       if (key.startsWith(prefix)) {
         goalFormData.append(key.slice(prefix.length), value);
       }
     }
+    return { detailGoalId: goalId, formData: goalFormData };
+  });
 
-    const result = await saveMyMoksilgiMonthlyRecord(goalFormData);
-    if (!result.ok) {
-      failedCount += 1;
-    }
-  }
+  const result =
+    goalIds.length > 0
+      ? await saveMyMoksilgiMonthlyAreaRecords({
+          year: Number(year),
+          month: Number(month),
+          areaId,
+          goals,
+        })
+      : null;
+  const failed = !result || !result.ok;
 
   const base = `/my-coaching/moksilgi/monthly?year=${encodeURIComponent(year)}&month=${encodeURIComponent(month)}`;
   const areaQuery = areaId
     ? `&area=${encodeURIComponent(areaId)}#${encodeURIComponent(monthlyAreaAnchorId(areaId))}`
     : "";
 
-  if (goalIds.length === 0 || failedCount > 0) {
+  if (failed) {
     redirect(`${base}&error=save${areaQuery}`);
   }
 

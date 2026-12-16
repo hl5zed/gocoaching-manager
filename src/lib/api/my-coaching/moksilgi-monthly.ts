@@ -606,6 +606,135 @@ type SaveDetailGoal = Pick<
   "id" | "plan_id" | "area_id" | "measurement_type" | "monthly_target" | "unit"
 >;
 
+/**
+ * 세부 목표 하나의 입력값으로 저장할 월별 기록 값(목표량·실적·성취율·체크·코멘트)을 계산한다.
+ * 목표 하나 저장과 영역 저장이 같은 규칙을 쓰도록 한곳에 둔다.
+ */
+function buildMonthlyRecordValues(
+  detail: SaveDetailGoal,
+  formData: FormData,
+  year: number,
+  month: number,
+) {
+  const targetValue = numberOrNull(formData.get("target_value")) ?? detail.monthly_target;
+  let actualValue = numberOrNull(formData.get("actual_value"));
+  let dailyChecks: Record<string, boolean> = {};
+  let weeklyCounts: Record<string, number> = {};
+
+  if (detail.measurement_type === "daily_check") {
+    dailyChecks = sanitizeDailyChecks(formData, year, month);
+    actualValue = countTrue(dailyChecks);
+  }
+  if (detail.measurement_type === "weekly_count") {
+    weeklyCounts = sanitizeWeeklyCounts(formData);
+    actualValue = sumObjectNumbers(weeklyCounts);
+  }
+
+  const fallbackTarget =
+    detail.measurement_type === "daily_check" && !targetValue
+      ? daysInMonth(year, month)
+      : targetValue;
+  const achievementRate =
+    detail.measurement_type === "monthly_comment" && (!actualValue || !fallbackTarget)
+      ? 0
+      : calculateAchievementRate(actualValue, fallbackTarget);
+
+  return {
+    target_value: fallbackTarget,
+    actual_value: actualValue,
+    achievement_rate: achievementRate,
+    daily_checks_json: dailyChecks as unknown as NonNullable<Json>,
+    weekly_counts_json: weeklyCounts as unknown as NonNullable<Json>,
+    comment: textOrNull(formData.get("comment"), 2000),
+  };
+}
+
+export type SaveMyMoksilgiMonthlyAreaRecordsInput = {
+  year: number;
+  month: number;
+  areaId: string;
+  /** 세부 목표별 입력값(이름 앞부분을 뗀 목표 하나 저장과 같은 필드 이름) */
+  goals: Array<{ detailGoalId: string; formData: FormData }>;
+};
+
+/**
+ * 한 영역의 세부 목표 기록을 한 번에 저장한다.
+ * 로그인·기획안·세부 목표 확인은 한 번만 하고, 기록 저장·년 목표량 수정·월별 요약 계산은
+ * DB 함수 save_my_moksilgi_monthly_area_records(0062) 하나의 트랜잭션으로 처리한다.
+ * 하나라도 실패하면 아무것도 저장되지 않는다.
+ */
+export async function saveMyMoksilgiMonthlyAreaRecords(
+  input: SaveMyMoksilgiMonthlyAreaRecordsInput,
+): Promise<SaveMyMoksilgiMonthlyRecordResult> {
+  const { year, month } = input;
+  const validation = validateYearMonth(year, month);
+  if (validation) return { ok: false, error: validation };
+
+  const areaId = input.areaId.trim();
+  const goalIds = [...new Set(input.goals.map((goal) => goal.detailGoalId))];
+  if (areaId.length === 0 || goalIds.length === 0 || goalIds.length !== input.goals.length) {
+    return { ok: false, error: { code: "VALIDATION_FAILED", message: "저장할 세부 목표가 올바르지 않습니다." } };
+  }
+
+  const verifiedProfileId = await getVerifiedProfileId();
+  const context = await getMoksilgiContext(
+    verifiedProfileId ? { profileId: verifiedProfileId } : undefined,
+  );
+  if (!context.ok) return { ok: false, error: context.error };
+
+  const [planResult, detailsResult] = await Promise.all([
+    getOwnedPlan(context.serviceClient, context.profileId),
+    context.serviceClient
+      .from("moksilgi_detail_goals")
+      .select("id, plan_id, area_id, measurement_type, monthly_target, unit")
+      .in("id", goalIds)
+      .is("deleted_at", null),
+  ]);
+
+  const ownedPlan = planResult.data as PlanRow | null;
+  if (planResult.error || detailsResult.error) {
+    return { ok: false, error: { code: "MOKSILGI_QUERY_FAILED", message: "목실기 목표를 불러올 수 없습니다." } };
+  }
+  if (!ownedPlan) {
+    return { ok: false, error: { code: "NOT_FOUND", message: "목실기 정보를 찾을 수 없습니다." } };
+  }
+
+  const detailById = new Map(
+    ((detailsResult.data ?? []) as SaveDetailGoal[]).map((detail) => [detail.id, detail]),
+  );
+
+  const items: Json[] = [];
+  for (const goal of input.goals) {
+    const detail = detailById.get(goal.detailGoalId);
+    // 보안: 세부 목표가 사용자의 plan·이 영역에 속하는지 확인(DB 함수도 다시 확인한다)
+    if (!detail || detail.plan_id !== ownedPlan.id || detail.area_id !== areaId) {
+      return { ok: false, error: { code: "NOT_FOUND", message: "세부 목표를 찾을 수 없습니다." } };
+    }
+    const annualTarget = numberOrNull(goal.formData.get("annual_target"));
+    items.push({
+      detail_goal_id: detail.id,
+      ...buildMonthlyRecordValues(detail, goal.formData, year, month),
+      annual_target: annualTarget !== null && annualTarget >= 0 ? annualTarget : null,
+    });
+  }
+
+  const saveStartedAt = performance.now();
+  const { error } = await context.serviceClient.rpc("save_my_moksilgi_monthly_area_records", {
+    p_plan_id: ownedPlan.id,
+    p_area_id: areaId,
+    p_year: year,
+    p_month: month,
+    p_items: items,
+  });
+  markMonthlyPerf("monthly.save.upsert", performance.now() - saveStartedAt);
+
+  if (error) {
+    console.error("[MOKSILGI_MONTHLY_AREA_SAVE_FAILED]", error.message);
+    return { ok: false, error: { code: "SAVE_FAILED", message: "월별 기록을 저장할 수 없습니다." } };
+  }
+  return { ok: true };
+}
+
 export async function saveMyMoksilgiMonthlyRecord(
   formData: FormData,
 ): Promise<SaveMyMoksilgiMonthlyRecordResult> {
@@ -664,38 +793,9 @@ export async function saveMyMoksilgiMonthlyRecord(
     return { ok: false, error: { code: "NOT_FOUND", message: "세부 목표를 찾을 수 없습니다." } };
   }
 
-  const targetValue = numberOrNull(formData.get("target_value")) ?? detail.monthly_target;
-  let actualValue = numberOrNull(formData.get("actual_value"));
-  let dailyChecks: Record<string, boolean> = {};
-  let weeklyCounts: Record<string, number> = {};
-
-  if (detail.measurement_type === "daily_check") {
-    dailyChecks = sanitizeDailyChecks(formData, year, month);
-    actualValue = countTrue(dailyChecks);
-  }
-  if (detail.measurement_type === "weekly_count") {
-    weeklyCounts = sanitizeWeeklyCounts(formData);
-    actualValue = sumObjectNumbers(weeklyCounts);
-  }
-
-  const fallbackTarget =
-    detail.measurement_type === "daily_check" && !targetValue
-      ? daysInMonth(year, month)
-      : targetValue;
-  const achievementRate =
-    detail.measurement_type === "monthly_comment" && (!actualValue || !fallbackTarget)
-      ? 0
-      : calculateAchievementRate(actualValue, fallbackTarget);
   const now = new Date().toISOString();
-  const comment = textOrNull(formData.get("comment"), 2000);
-
   const payload = {
-    target_value: fallbackTarget,
-    actual_value: actualValue,
-    achievement_rate: achievementRate,
-    daily_checks_json: dailyChecks as unknown as NonNullable<Json>,
-    weekly_counts_json: weeklyCounts as unknown as NonNullable<Json>,
-    comment,
+    ...buildMonthlyRecordValues(detail, formData, year, month),
     updated_at: now,
   };
 
