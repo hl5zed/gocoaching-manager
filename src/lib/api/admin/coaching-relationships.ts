@@ -180,6 +180,20 @@ function isDuplicateRelationshipError(error: PostgrestErrorLike | null) {
   );
 }
 
+// 0068: 개인 코칭은 코치이 한 명당 진행 중인 담당 코치가 한 명뿐이다.
+function isIndividualCoacheeTakenError(error: PostgrestErrorLike | null) {
+  if (!error) {
+    return false;
+  }
+
+  const errorText = `${error.message ?? ""} ${error.details ?? ""}`;
+
+  return (
+    error.code === "23505" &&
+    errorText.includes("uq_coaching_relationships_individual_coachee")
+  );
+}
+
 function createCoachingRelationshipsTable(
   serviceClient: NonNullable<ReturnType<typeof createSupabaseServiceClient>["client"]>,
 ) {
@@ -740,6 +754,17 @@ export async function createAdminCoachingRelationship(input: {
     .single();
 
   if (error || !data) {
+    if (isIndividualCoacheeTakenError(error)) {
+      return {
+        ok: false,
+        error: {
+          status: 409,
+          code: "DUPLICATE_ACTIVE_RELATIONSHIP",
+          message: "이 코치이에게는 이미 진행 중인 개인 코칭 담당 코치가 있습니다.",
+        },
+      };
+    }
+
     if (isDuplicateRelationshipError(error)) {
       return {
         ok: false,
