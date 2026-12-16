@@ -117,9 +117,17 @@ export async function getSpiritualCompanionMessages(): Promise<
   return readMessages(payload);
 }
 
+// 요청 ID(멱등성 키). crypto.randomUUID를 못 쓰는 환경이면 undefined를 보내고 서버가 만든다.
+export function createSpiritualCompanionRequestId(): string | undefined {
+  return typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+    ? crypto.randomUUID()
+    : undefined;
+}
+
 export async function createSpiritualCompanionReply(input: {
   locale: SpiritualCompanionLocale;
   message: string;
+  requestId?: string;
 }): Promise<SpiritualCompanionResponse> {
   const response = await fetch("/api/my-coaching/spiritual-companion", {
     body: JSON.stringify(input),

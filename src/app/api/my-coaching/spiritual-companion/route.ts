@@ -3,6 +3,7 @@ import { getAiProvider, type CompanionLocale } from "@/lib/ai/providers";
 import { getSession } from "@/lib/auth/getSession";
 import { getVerifiedProfileId } from "@/lib/auth/verified-identity";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { createSupabaseServiceClient } from "@/lib/supabase/service";
 import { DEFAULT_TIMEZONE, getTodayDateInTimezone } from "@/lib/timezone";
 
 
@@ -18,17 +19,6 @@ const ALLOWED_LOCALES = ["ko", "en", "th"] as const;
 type ProfileRow = {
   id: string;
   timezone: string | null;
-};
-
-type MessageInsert = {
-  content: string;
-  input_tokens?: number | null;
-  model?: string | null;
-  output_tokens?: number | null;
-  profile_id: string;
-  provider: string;
-  role: "user" | "assistant";
-  user_local_date: string;
 };
 
 type MessageRow = {
@@ -50,15 +40,6 @@ type SupabaseQueryError = {
 
 type SupabaseMaybeSingleResult<TData> = Promise<{
   data: TData | null;
-  error: SupabaseQueryError | null;
-}>;
-
-type SupabaseCountResult = Promise<{
-  count: number | null;
-  error: SupabaseQueryError | null;
-}>;
-
-type SupabaseWriteResult = Promise<{
   error: SupabaseQueryError | null;
 }>;
 
@@ -88,35 +69,20 @@ type ProfilesTable = {
 };
 
 type AiMessagesTable = {
-  insert: (values: MessageInsert[]) => SupabaseWriteResult;
-  select: {
-    (
-      columns: "id",
-      options: { count: "exact"; head: true },
-    ): AiMessagesCountQuery;
-    (
-      columns: "id, role, content, provider, model, user_local_date, created_at",
-    ): {
-      eq: (column: "profile_id", value: string) => {
-        is: (column: "deleted_at", value: null) => {
-          order: (
-            column: "created_at",
-            options: { ascending: false },
-          ) => {
-            limit: (count: number) => SupabaseListResult<MessageRow>;
-          };
+  select: (
+    columns: "id, role, content, provider, model, user_local_date, created_at",
+  ) => {
+    eq: (column: "profile_id", value: string) => {
+      is: (column: "deleted_at", value: null) => {
+        order: (
+          column: "created_at",
+          options: { ascending: false },
+        ) => {
+          limit: (count: number) => SupabaseListResult<MessageRow>;
         };
       };
     };
   };
-};
-
-type AiMessagesCountQuery = {
-    eq: (
-      column: "profile_id" | "role" | "user_local_date",
-      value: string,
-    ) => AiMessagesCountQuery;
-    is: (column: "deleted_at", value: null) => SupabaseCountResult;
 };
 
 type SpiritualCompanionSupabaseClient = {
@@ -127,7 +93,7 @@ type SpiritualCompanionSupabaseClient = {
 
 function jsonResponse(
   body: Record<string, unknown>,
-  status: 200 | 201 | 400 | 401 | 403 | 404 | 429 | 500 | 503,
+  status: 200 | 201 | 400 | 401 | 403 | 404 | 409 | 429 | 500 | 503,
 ) {
   return NextResponse.json(body, {
     headers: noStoreHeaders,
@@ -157,6 +123,20 @@ function normalizeLocale(value: unknown): CompanionLocale {
 
 function normalizeMessage(value: unknown) {
   return typeof value === "string" ? value.trim() : "";
+}
+
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+// 요청 ID(멱등성 키): 없으면 서버가 만들고(예전 화면 호환), 형식이 틀리면 null.
+function normalizeRequestId(value: unknown) {
+  if (value === undefined || value === null || value === "") {
+    return crypto.randomUUID();
+  }
+
+  return typeof value === "string" && UUID_PATTERN.test(value.trim())
+    ? value.trim().toLowerCase()
+    : null;
 }
 
 function getSpiritualCompanionClient(supabase: unknown) {
@@ -349,6 +329,9 @@ export async function POST(request: Request) {
   const rawInput = input && typeof input === "object" ? input : {};
   const message = normalizeMessage((rawInput as { message?: unknown }).message);
   const locale = normalizeLocale((rawInput as { locale?: unknown }).locale);
+  const requestId = normalizeRequestId(
+    (rawInput as { requestId?: unknown }).requestId,
+  );
   const maxInputChars = parsePositiveInteger(
     process.env.AI_MAX_INPUT_CHARS,
     DEFAULT_MAX_INPUT_CHARS,
@@ -366,6 +349,16 @@ export async function POST(request: Request) {
     return jsonResponse(
       {
         message: "메시지를 입력해 주세요.",
+        ok: false,
+      },
+      400,
+    );
+  }
+
+  if (!requestId) {
+    return jsonResponse(
+      {
+        message: "요청 형식이 올바르지 않습니다. 새로고침 후 다시 시도해 주세요.",
         ok: false,
       },
       400,
@@ -398,16 +391,10 @@ export async function POST(request: Request) {
     profileContext.profile.timezone ?? DEFAULT_TIMEZONE,
   );
 
-  const { count, error: countError } = await profileContext.supabase
-    .from("ai_companion_messages")
-    .select("id", { count: "exact", head: true })
-    .eq("profile_id", profileContext.dbCurrentProfileId)
-    .eq("role", "assistant")
-    .eq("user_local_date", userLocalDate)
-    .is("deleted_at", null);
+  const { client: serviceClient } = createSupabaseServiceClient();
 
-  if (countError) {
-    console.error("[SPIRITUAL_COMPANION_DAILY_LIMIT_QUERY_FAILED]", countError.message);
+  if (!serviceClient) {
+    console.error("[SPIRITUAL_COMPANION_SERVICE_CLIENT_MISSING]");
     return jsonResponse(
       {
         message: "오늘의 대화 가능 횟수를 확인할 수 없습니다.",
@@ -417,9 +404,36 @@ export async function POST(request: Request) {
     );
   }
 
-  const usedToday = count ?? 0;
+  const profileId = profileContext.dbCurrentProfileId;
 
-  if (usedToday >= maxDailyMessages) {
+  // 1) 일일 횟수 선점 (0073): 회원·날짜 단위 잠금 후 한도 확인, 같은 요청 ID 재전송 판별
+  const { data: reserveRows, error: reserveError } = await serviceClient.rpc(
+    "reserve_ai_companion_request",
+    {
+      p_max_daily: maxDailyMessages,
+      p_profile_id: profileId,
+      p_request_id: requestId,
+      p_user_local_date: userLocalDate,
+    },
+  );
+  const reservation = reserveRows?.[0];
+
+  if (reserveError || !reservation) {
+    console.error("[SPIRITUAL_COMPANION_RESERVE_FAILED]", {
+      code: reserveError?.code,
+      message: reserveError?.message,
+      routeProfileId: profileContext.routeProfileId,
+    });
+    return jsonResponse(
+      {
+        message: "오늘의 대화 가능 횟수를 확인할 수 없습니다.",
+        ok: false,
+      },
+      500,
+    );
+  }
+
+  if (reservation.outcome === "limit_reached") {
     return jsonResponse(
       {
         message: "오늘의 AI 동반자 응답 횟수를 모두 사용했습니다.",
@@ -430,10 +444,74 @@ export async function POST(request: Request) {
     );
   }
 
+  if (reservation.outcome === "in_progress") {
+    return jsonResponse(
+      {
+        message: "이미 처리 중인 요청입니다. 잠시 후 저장된 대화를 확인해 주세요.",
+        ok: false,
+        remainingToday: reservation.remaining_today,
+      },
+      409,
+    );
+  }
+
+  if (reservation.outcome === "completed") {
+    // 이미 처리된 같은 요청: AI를 다시 부르지 않고 저장된 응답을 돌려준다.
+    if (!reservation.answer) {
+      return jsonResponse(
+        {
+          message: "이미 처리된 요청입니다.",
+          ok: false,
+          remainingToday: reservation.remaining_today,
+        },
+        409,
+      );
+    }
+
+    return jsonResponse(
+      {
+        answer: reservation.answer,
+        model: reservation.answer_model ?? undefined,
+        ok: true,
+        provider: reservation.answer_provider ?? "mock",
+        remainingToday: reservation.remaining_today,
+      },
+      201,
+    );
+  }
+
+  const attemptId = reservation.attempt_id;
+
+  if (!attemptId) {
+    console.error("[SPIRITUAL_COMPANION_RESERVE_NO_ATTEMPT]");
+    return jsonResponse(
+      {
+        message: "오늘의 대화 가능 횟수를 확인할 수 없습니다.",
+        ok: false,
+      },
+      500,
+    );
+  }
+
+  const releaseReservation = async () => {
+    const { error } = await serviceClient.rpc("release_ai_companion_request", {
+      p_attempt_id: attemptId,
+      p_profile_id: profileId,
+      p_request_id: requestId,
+    });
+
+    if (error) {
+      // 해제에 실패해도 2분 뒤에는 선점이 만료되어 횟수에서 빠진다.
+      console.error("[SPIRITUAL_COMPANION_RELEASE_FAILED]", {
+        code: error.code,
+        message: error.message,
+      });
+    }
+  };
+
   const provider = getAiProvider();
 
-  // AI 응답을 먼저 받고, 성공했을 때만 질문과 응답을 한 번의 INSERT로 함께 저장한다.
-  // (외부 AI 실패·지연 시 질문만 저장된 상태가 남지 않도록)
+  // 2) 외부 AI 호출. 실패하면 선점을 돌려주고 아무것도 저장하지 않는다.
   let reply: Awaited<ReturnType<typeof provider.generateCompanionReply>>;
 
   try {
@@ -448,46 +526,52 @@ export async function POST(request: Request) {
       provider: provider.name,
       routeProfileId: profileContext.routeProfileId,
     });
+    await releaseReservation();
     return jsonResponse(
       {
         message:
           "AI 동반자가 잠시 응답하지 않습니다. 잠시 후 다시 시도해 주세요.",
         ok: false,
-        remainingToday: Math.max(maxDailyMessages - usedToday, 0),
+        remainingToday: reservation.remaining_today + 1,
       },
       503,
     );
   }
 
-  const { error: insertError } = await profileContext.supabase
-    .from("ai_companion_messages")
-    .insert([
-      {
-        content: message,
-        profile_id: profileContext.dbCurrentProfileId,
-        provider: provider.name,
-        role: "user",
-        user_local_date: userLocalDate,
-      },
-      {
-        content: reply.text,
-        input_tokens: reply.inputTokens ?? null,
-        model: reply.model ?? null,
-        output_tokens: reply.outputTokens ?? null,
-        profile_id: profileContext.dbCurrentProfileId,
-        provider: provider.name,
-        role: "assistant",
-        user_local_date: userLocalDate,
-      },
-    ]);
+  // 3) 질문·응답 저장과 완료 표시를 DB 함수 한 트랜잭션으로 처리한다.
+  const { error: completeError } = await serviceClient.rpc(
+    "complete_ai_companion_request",
+    {
+      p_assistant_message: reply.text,
+      p_attempt_id: attemptId,
+      p_input_tokens: reply.inputTokens ?? null,
+      p_model: reply.model ?? null,
+      p_output_tokens: reply.outputTokens ?? null,
+      p_profile_id: profileId,
+      p_provider: provider.name,
+      p_request_id: requestId,
+      p_user_message: message,
+    },
+  );
 
-  if (insertError) {
-    console.error("[SPIRITUAL_COMPANION_MESSAGES_INSERT_FAILED]", {
-      code: insertError.code,
-      message: insertError.message,
+  if (completeError) {
+    if ((completeError.message ?? "").includes("AI_COMPANION_REQUEST_NOT_PENDING")) {
+      return jsonResponse(
+        {
+          message:
+            "요청 처리 시간이 지나 응답을 저장하지 못했습니다. 저장된 대화를 확인한 뒤 다시 시도해 주세요.",
+          ok: false,
+        },
+        409,
+      );
+    }
+
+    console.error("[SPIRITUAL_COMPANION_COMPLETE_FAILED]", {
+      code: completeError.code,
+      message: completeError.message,
       routeProfileId: profileContext.routeProfileId,
-      dbCurrentProfileId: profileContext.dbCurrentProfileId,
     });
+    await releaseReservation();
     return jsonResponse(
       {
         message: "대화를 저장할 수 없습니다.",
@@ -503,7 +587,7 @@ export async function POST(request: Request) {
       model: reply.model,
       ok: true,
       provider: provider.name,
-      remainingToday: Math.max(maxDailyMessages - usedToday - 1, 0),
+      remainingToday: reservation.remaining_today,
     },
     201,
   );

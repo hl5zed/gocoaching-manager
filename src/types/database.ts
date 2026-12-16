@@ -2188,6 +2188,45 @@ export type Database = {
           plan_version_type: string;
         }[];
       };
+      // 0073: AI 동반자 일일 횟수 선점·완료·해제 (service_role 전용)
+      reserve_ai_companion_request: {
+        Args: {
+          p_profile_id: string;
+          p_request_id: string;
+          p_user_local_date: string;
+          p_max_daily: number;
+        };
+        Returns: {
+          outcome: "reserved" | "limit_reached" | "in_progress" | "completed";
+          attempt_id: string | null;
+          remaining_today: number;
+          answer: string | null;
+          answer_model: string | null;
+          answer_provider: string | null;
+        }[];
+      };
+      complete_ai_companion_request: {
+        Args: {
+          p_profile_id: string;
+          p_request_id: string;
+          p_attempt_id: string;
+          p_user_message: string;
+          p_assistant_message: string;
+          p_provider: string;
+          p_model: string | null;
+          p_input_tokens: number | null;
+          p_output_tokens: number | null;
+        };
+        Returns: string;
+      };
+      release_ai_companion_request: {
+        Args: {
+          p_profile_id: string;
+          p_request_id: string;
+          p_attempt_id: string;
+        };
+        Returns: boolean;
+      };
       submit_my_moksilgi: {
         Args: {
           p_plan_id: string;

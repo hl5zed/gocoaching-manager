@@ -1,8 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   createSpiritualCompanionReply,
+  createSpiritualCompanionRequestId,
   getSpiritualCompanionMessages,
   type SpiritualCompanionMessage,
   SpiritualCompanionApiError,
@@ -37,6 +38,10 @@ export function SpiritualCompanionClient() {
   const [savedMessages, setSavedMessages] = useState<SpiritualCompanionMessage[]>([]);
   const [isLoadingMessages, setIsLoadingMessages] = useState(true);
   const [messagesError, setMessagesError] = useState<string | null>(null);
+  const pendingRequestRef = useRef<{
+    message: string;
+    requestId: string | undefined;
+  } | null>(null);
 
   const trimmedMessage = message.trim();
   const isSubmitDisabled = isLoading || trimmedMessage.length === 0;
@@ -75,12 +80,22 @@ export function SpiritualCompanionClient() {
     setErrorMessage(null);
     setAnswer(null);
 
+    // 응답을 못 받은 같은 문장을 다시 보내면 같은 요청 ID를 써서 서버가 중복 처리하지 않게 한다.
+    const pending = pendingRequestRef.current;
+    const requestId =
+      pending && pending.message === trimmedMessage
+        ? pending.requestId
+        : createSpiritualCompanionRequestId();
+    pendingRequestRef.current = { message: trimmedMessage, requestId };
+
     try {
       const result = await createSpiritualCompanionReply({
         locale,
         message: trimmedMessage,
+        requestId,
       });
 
+      pendingRequestRef.current = null;
       setAnswer(result.answer);
       setRemainingToday(result.remainingToday);
       setProviderLabel(result.model ? `${result.provider} / ${result.model}` : result.provider);
