@@ -2167,6 +2167,10 @@ export type Database = {
         };
         Returns: number;
       };
+      recalculate_my_moksilgi_monthly_summary: {
+        Args: { p_plan_id: string; p_year: number; p_month: number };
+        Returns: undefined;
+      };
     };
     Enums: GeneratedPublic["Enums"];
     CompositeTypes: GeneratedPublic["CompositeTypes"];

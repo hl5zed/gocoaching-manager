@@ -1007,20 +1007,15 @@ export async function toggleMyMoksilgiDailyCheck(
     };
   }
 
-  const { areasResult, detailsResult } = await getSummaryStructure(
-    context.serviceClient,
-    ownedPlan.id,
+  // 요약은 영역 저장(0062)과 같은 잠금 안에서 DB가 다시 계산한다(0063).
+  // 잠금을 얻은 뒤 커밋된 기록을 읽으므로 동시에 저장해도 요약이 최신 기록과 어긋나지 않는다.
+  const { error: summaryError } = await context.serviceClient.rpc(
+    "recalculate_my_moksilgi_monthly_summary",
+    { p_plan_id: ownedPlan.id, p_year: year, p_month: month },
   );
-  if (areasResult.error || detailsResult.error) {
-    return { ok: false, error: { code: "MOKSILGI_QUERY_FAILED", message: "목실기 목표를 불러올 수 없습니다." } };
+  if (summaryError) {
+    console.error("[MOKSILGI_MONTHLY_SUMMARY_RECALC_FAILED]", summaryError.message);
+    return { ok: false, error: { code: "SAVE_FAILED", message: "월별 요약을 저장할 수 없습니다." } };
   }
-
-  return recalculateSummaryWithContext(
-    context,
-    ownedPlan.id,
-    (areasResult.data ?? []) as SummaryStructureArea[],
-    (detailsResult.data ?? []) as SummaryStructureDetail[],
-    year,
-    month,
-  );
+  return { ok: true };
 }
