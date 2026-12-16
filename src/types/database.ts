@@ -2161,6 +2161,19 @@ export type Database = {
           updated_at: string;
         }[];
       };
+      change_individual_coach: {
+        Args: {
+          p_relationship_id: string;
+          p_expected_coach_profile_id: string;
+          p_new_coach_profile_id: string;
+          p_generation_number?: number | null;
+        };
+        Returns: {
+          ended_relationship_id: string;
+          new_relationship_id: string;
+          changed_at: string;
+        }[];
+      };
       save_coach_moksilgi_review: {
         Args: {
           p_plan_id: string;

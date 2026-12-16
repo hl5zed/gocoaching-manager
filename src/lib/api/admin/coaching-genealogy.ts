@@ -451,6 +451,40 @@ export type EndCoachingRelationshipResult =
       };
     };
 
+export type ChangeCoachingGenealogyCoachInput = {
+  relationshipId?: unknown;
+  expectedCoachProfileId?: unknown;
+  newCoachProfileId?: unknown;
+  generationNumber?: unknown;
+};
+
+export type ChangeCoachingGenealogyCoachResult =
+  | {
+      ok: true;
+      data: {
+        endedRelationshipId: string;
+        newRelationshipId: string;
+        changedAt: string;
+        generationNumber: number | null;
+      };
+    }
+  | {
+      ok: false;
+      status: 400 | 401 | 403 | 404 | 409 | 500;
+      error: {
+        code:
+          | "AUTH_REQUIRED"
+          | "PROFILE_REQUIRED"
+          | "ADMIN_ROLE_REQUIRED"
+          | "SERVICE_CLIENT_UNAVAILABLE"
+          | "INVALID_INPUT"
+          | "RELATIONSHIP_NOT_FOUND"
+          | "RELATIONSHIP_CHANGED"
+          | "CHANGE_FAILED";
+        message: string;
+      };
+    };
+
 export type AssignCoachingGenealogyResult =
   | {
       ok: true;
@@ -2387,6 +2421,337 @@ export async function endCoachingRelationship(
       error: {
         code: "END_FAILED",
         message: "관계 종료 처리 중 오류가 발생했습니다.",
+      },
+    };
+  }
+}
+
+// 담당 코치 변경: 기존 관계 종료 + 새 관계 생성 + (선택) 세대 변경을
+// DB 함수 change_individual_coach(0069) 한 번으로 처리한다. 하나라도 실패하면 모두 되돌려진다.
+// 관리 범위·새 코치 역할 확인은 기존 배정과 같은 방식으로 먼저 한다.
+export async function changeCoachingGenealogyCoach(
+  input: ChangeCoachingGenealogyCoachInput,
+): Promise<ChangeCoachingGenealogyCoachResult> {
+  const access = await resolveGenealogyAccess();
+
+  if (!access.ok) {
+    return {
+      ok: false,
+      status: access.status,
+      error: {
+        code: access.code,
+        message: access.message,
+      },
+    };
+  }
+
+  const relationshipId = normalizeAssignId(input.relationshipId);
+  const expectedCoachProfileId = normalizeAssignId(input.expectedCoachProfileId);
+  const newCoachProfileId = normalizeAssignId(input.newCoachProfileId);
+  const generationNumber = normalizeAssignGeneration(input.generationNumber);
+
+  if (!relationshipId || !expectedCoachProfileId) {
+    return {
+      ok: false,
+      status: 400,
+      error: {
+        code: "INVALID_INPUT",
+        message: "변경할 코칭 관계를 선택해 주세요.",
+      },
+    };
+  }
+
+  if (!newCoachProfileId) {
+    return {
+      ok: false,
+      status: 400,
+      error: {
+        code: "INVALID_INPUT",
+        message: "새 담당 코치를 선택해 주세요.",
+      },
+    };
+  }
+
+  if (newCoachProfileId === expectedCoachProfileId) {
+    return {
+      ok: false,
+      status: 400,
+      error: {
+        code: "INVALID_INPUT",
+        message: "지금 담당 코치와 다른 코치를 선택해 주세요.",
+      },
+    };
+  }
+
+  if (Number.isNaN(generationNumber)) {
+    return {
+      ok: false,
+      status: 400,
+      error: {
+        code: "INVALID_INPUT",
+        message: "세대 값은 1 이상의 숫자여야 합니다.",
+      },
+    };
+  }
+
+  const { client, error: clientError } = createSupabaseServiceClient();
+
+  if (!client) {
+    return {
+      ok: false,
+      status: 500,
+      error: {
+        code: "SERVICE_CLIENT_UNAVAILABLE",
+        message:
+          clientError ?? "담당 코치 변경을 위한 서버 설정이 준비되지 않았습니다.",
+      },
+    };
+  }
+
+  try {
+    const { data: relationshipData, error: relationshipError } = await client
+      .from("coaching_relationships")
+      .select(
+        "id, coach_profile_id, coachee_profile_id, relationship_type, status, scope_type, scope_id, created_at, updated_at",
+      )
+      .eq("id", relationshipId)
+      .is("deleted_at", null)
+      .maybeSingle();
+
+    if (relationshipError) {
+      console.error("[COACHING_GENEALOGY_CHANGE_LOOKUP_FAILED]", {
+        message: relationshipError.message,
+      });
+      return {
+        ok: false,
+        status: 500,
+        error: {
+          code: "CHANGE_FAILED",
+          message: "코칭 관계를 확인하지 못했습니다.",
+        },
+      };
+    }
+
+    const relationship = relationshipData as
+      | (RelationshipRow & { relationship_type: string })
+      | null;
+
+    if (!relationship) {
+      return {
+        ok: false,
+        status: 404,
+        error: {
+          code: "RELATIONSHIP_NOT_FOUND",
+          message: "코칭 관계를 찾을 수 없습니다.",
+        },
+      };
+    }
+
+    if (
+      relationship.status !== "active" ||
+      relationship.relationship_type !== "individual_coaching"
+    ) {
+      return {
+        ok: false,
+        status: 400,
+        error: {
+          code: "INVALID_INPUT",
+          message: "진행 중인 개인 코칭 관계만 담당 코치를 바꿀 수 있습니다.",
+        },
+      };
+    }
+
+    if (relationship.coach_profile_id !== expectedCoachProfileId) {
+      return {
+        ok: false,
+        status: 409,
+        error: {
+          code: "RELATIONSHIP_CHANGED",
+          message: "그 사이 담당 코치가 바뀌었습니다. 화면을 새로 고친 뒤 다시 확인해 주세요.",
+        },
+      };
+    }
+
+    if (newCoachProfileId === relationship.coachee_profile_id) {
+      return {
+        ok: false,
+        status: 400,
+        error: {
+          code: "INVALID_INPUT",
+          message: "코치와 코치이가 같은 사람일 수 없습니다.",
+        },
+      };
+    }
+
+    const profileIds = [
+      relationship.coach_profile_id,
+      relationship.coachee_profile_id,
+      newCoachProfileId,
+    ];
+    const [{ data: profileData, error: profileError }, { data: roleData, error: roleError }] =
+      await Promise.all([
+        client
+          .from("profiles")
+          .select(
+            "id, email, full_name, display_name, primary_role, ministry_position, status, country_id, region_id, organization_id, church_id, generation_number",
+          )
+          .in("id", profileIds)
+          .is("deleted_at", null),
+        client
+          .from("user_roles")
+          .select("profile_id, role")
+          .eq("profile_id", newCoachProfileId)
+          .eq("status", "active")
+          .eq("is_active", true)
+          .is("deleted_at", null),
+      ]);
+
+    if (profileError || roleError) {
+      console.error("[COACHING_GENEALOGY_CHANGE_PROFILE_LOOKUP_FAILED]", {
+        profiles: profileError?.message,
+        roles: roleError?.message,
+      });
+      return {
+        ok: false,
+        status: 500,
+        error: {
+          code: "CHANGE_FAILED",
+          message: "변경 대상 정보를 확인하지 못했습니다.",
+        },
+      };
+    }
+
+    const profiles = (profileData ?? []) as ProfileRow[];
+    const currentCoach = profiles.find(
+      (profile) => profile.id === relationship.coach_profile_id,
+    );
+    const coachee = profiles.find(
+      (profile) => profile.id === relationship.coachee_profile_id,
+    );
+    const newCoach = profiles.find((profile) => profile.id === newCoachProfileId);
+    const newCoachRoles = ((roleData ?? []) as CandidateRoleRow[]).map(
+      (row) => row.role,
+    );
+
+    if (
+      !newCoach ||
+      newCoach.status !== "active" ||
+      !newCoachRoles.some((role) => role === "coach" || role === "coach_maker")
+    ) {
+      return {
+        ok: false,
+        status: 400,
+        error: {
+          code: "INVALID_INPUT",
+          message: "배정 가능한 코치를 찾을 수 없습니다.",
+        },
+      };
+    }
+
+    const nextRelationship: RelationshipRow = {
+      ...relationship,
+      coach_profile_id: newCoachProfileId,
+    };
+
+    if (
+      !relationshipMatchesScope(relationship, currentCoach, coachee, access.scopes) ||
+      !relationshipMatchesScope(nextRelationship, newCoach, coachee, access.scopes)
+    ) {
+      return {
+        ok: false,
+        status: 403,
+        error: {
+          code: "ADMIN_ROLE_REQUIRED",
+          message: "관리 범위 밖의 코칭 관계는 변경할 수 없습니다.",
+        },
+      };
+    }
+
+    const { data, error } = await client.rpc("change_individual_coach", {
+      p_relationship_id: relationship.id,
+      p_expected_coach_profile_id: expectedCoachProfileId,
+      p_new_coach_profile_id: newCoachProfileId,
+      p_generation_number: generationNumber,
+    });
+
+    if (error) {
+      const message = error.message ?? "";
+
+      if (
+        message.includes("COACH_CHANGE_RELATIONSHIP_CHANGED") ||
+        message.includes("COACH_CHANGE_RELATIONSHIP_NOT_ACTIVE") ||
+        message.includes("COACH_CHANGE_RELATIONSHIP_NOT_FOUND") ||
+        error.code === "23505"
+      ) {
+        return {
+          ok: false,
+          status: 409,
+          error: {
+            code: "RELATIONSHIP_CHANGED",
+            message:
+              "그 사이 담당 코치가 바뀌었거나 관계가 종료되었습니다. 화면을 새로 고친 뒤 다시 확인해 주세요.",
+          },
+        };
+      }
+
+      if (message.includes("COACH_CHANGE_INVALID_COACH")) {
+        return {
+          ok: false,
+          status: 400,
+          error: {
+            code: "INVALID_INPUT",
+            message: "배정 가능한 코치를 찾을 수 없습니다.",
+          },
+        };
+      }
+
+      console.error("[COACHING_GENEALOGY_CHANGE_FAILED]", {
+        code: error.code,
+        message,
+      });
+      return {
+        ok: false,
+        status: 500,
+        error: {
+          code: "CHANGE_FAILED",
+          message: "담당 코치를 바꾸지 못했습니다. 바뀐 내용은 없습니다.",
+        },
+      };
+    }
+
+    const row = data?.[0];
+
+    if (!row) {
+      console.error("[COACHING_GENEALOGY_CHANGE_EMPTY_RESULT]");
+      return {
+        ok: false,
+        status: 500,
+        error: {
+          code: "CHANGE_FAILED",
+          message: "담당 코치 변경 결과를 확인하지 못했습니다.",
+        },
+      };
+    }
+
+    return {
+      ok: true,
+      data: {
+        endedRelationshipId: row.ended_relationship_id,
+        newRelationshipId: row.new_relationship_id,
+        changedAt: row.changed_at,
+        generationNumber,
+      },
+    };
+  } catch (error) {
+    console.error("[COACHING_GENEALOGY_CHANGE_UNEXPECTED_ERROR]", {
+      message: error instanceof Error ? error.message : "Unknown error",
+    });
+    return {
+      ok: false,
+      status: 500,
+      error: {
+        code: "CHANGE_FAILED",
+        message: "담당 코치 변경 중 오류가 발생했습니다.",
       },
     };
   }

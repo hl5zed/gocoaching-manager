@@ -5,6 +5,7 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import type {
   AssignCandidate,
   AssignCoachingGenealogyResult,
+  ChangeCoachingGenealogyCoachResult,
   CoachingGenealogyData,
   EndCoachingRelationshipResult,
 } from "@/lib/api/admin/coaching-genealogy";
@@ -149,6 +150,13 @@ export function GenealogyAssignPanel({ data }: AssignPanelProps) {
   );
   const [endMessage, setEndMessage] = useState<string | null>(null);
   const [endErrorMessage, setEndErrorMessage] = useState<string | null>(null);
+  // 관계 줄마다 고른 새 담당 코치(관계 id → 코치 프로필 id)
+  const [changeCoachTargets, setChangeCoachTargets] = useState<
+    Record<string, string>
+  >({});
+  const [changingRelationshipId, setChangingRelationshipId] = useState<
+    string | null
+  >(null);
 
   const selectedCoach =
     data.assignData.coaches.find((coach) => coach.profileId === selectedCoachId) ??
@@ -377,6 +385,96 @@ export function GenealogyAssignPanel({ data }: AssignPanelProps) {
       setEndErrorMessage("관계 종료 중 오류가 발생했습니다.");
     } finally {
       setEndingRelationshipId(null);
+    }
+  }
+
+  // 기존 관계 종료·새 관계 생성·세대 변경을 서버의 DB 함수 하나로 처리한다(0069).
+  // 세대는 위 배정 영역의 세대 입력값을 쓰고, 비어 있으면 세대를 바꾸지 않는다.
+  async function handleChangeCoach(
+    relationshipId: string,
+    currentCoachProfileId: string,
+    currentCoachLabel: string,
+    coacheeLabel: string,
+  ) {
+    setEndMessage(null);
+    setEndErrorMessage(null);
+
+    const newCoachProfileId = changeCoachTargets[relationshipId] ?? "";
+    const newCoach = data.assignData.coaches.find(
+      (coach) => coach.profileId === newCoachProfileId,
+    );
+
+    if (!newCoach) {
+      setEndErrorMessage("새 담당 코치를 선택해 주세요.");
+      return;
+    }
+
+    let generationNumber: number | null;
+
+    try {
+      generationNumber = resolveGenerationNumber();
+    } catch (error) {
+      setEndErrorMessage(
+        error instanceof Error ? error.message : "세대 값을 확인해 주세요.",
+      );
+      return;
+    }
+
+    const generationText =
+      generationNumber === null
+        ? "세대 값은 바뀌지 않습니다."
+        : `코치이 세대를 ${generationNumber}세대로 바꿉니다.`;
+    const confirmed = window.confirm(
+      `${coacheeLabel} 코치이의 담당 코치를 ${currentCoachLabel} → ${newCoach.label}(으)로 바꿀까요?\n\n기존 관계는 종료되고 새 관계가 만들어집니다. ${generationText}\n하나라도 실패하면 아무것도 바뀌지 않습니다.`,
+    );
+
+    if (!confirmed) {
+      return;
+    }
+
+    setChangingRelationshipId(relationshipId);
+
+    try {
+      const response = await fetch(
+        "/api/admin/coaching-genealogy/change-coach",
+        {
+          body: JSON.stringify({
+            relationshipId,
+            expectedCoachProfileId: currentCoachProfileId,
+            newCoachProfileId,
+            generationNumber,
+          }),
+          headers: { "Content-Type": "application/json" },
+          method: "POST",
+        },
+      );
+      const result = (await response.json()) as ChangeCoachingGenealogyCoachResult;
+
+      if (!response.ok || !result.ok) {
+        setEndErrorMessage(
+          result.ok
+            ? "담당 코치 변경 중 오류가 발생했습니다."
+            : result.error.message,
+        );
+        return;
+      }
+
+      setEndMessage(
+        `${coacheeLabel} 코치이의 담당 코치를 ${newCoach.label}(으)로 바꿨습니다.${
+          generationNumber === null ? "" : ` 세대: ${generationNumber}세대`
+        }`,
+      );
+      setChangeCoachTargets((current) => {
+        const next = { ...current };
+        delete next[relationshipId];
+        return next;
+      });
+      router.refresh();
+    } catch (error) {
+      console.error("[GENEALOGY_CHANGE_COACH_REQUEST_FAILED]", error);
+      setEndErrorMessage("담당 코치 변경 중 오류가 발생했습니다.");
+    } finally {
+      setChangingRelationshipId(null);
     }
   }
 
@@ -752,6 +850,10 @@ export function GenealogyAssignPanel({ data }: AssignPanelProps) {
         <h3 className="text-lg font-semibold text-ink-strong">
           현재 배정 관계 목록
         </h3>
+        <p className="mt-2 text-sm text-ink-muted">
+          담당 코치 변경은 기존 관계 종료와 새 관계 생성을 한 번에 처리합니다.
+          위 배정 영역에 세대를 지정해 두면 코치이 세대도 함께 바뀝니다.
+        </p>
         {endMessage ? (
           <div className="mt-4 rounded-control border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">
             {endMessage}
@@ -813,10 +915,68 @@ export function GenealogyAssignPanel({ data }: AssignPanelProps) {
                     </td>
                     <td className="px-3 py-3">
                       {relationship.status === "active" ? (
+                        <div className="flex min-w-[220px] flex-col gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <select
+                            aria-label={`${relationship.coacheeLabel} 코치이의 새 담당 코치 선택`}
+                            className="min-w-0 flex-1 rounded-control border border-line-base bg-surface-card px-2 py-1.5 text-xs text-ink-strong"
+                            disabled={
+                              changingRelationshipId !== null ||
+                              endingRelationshipId !== null
+                            }
+                            onChange={(event) =>
+                              setChangeCoachTargets((current) => ({
+                                ...current,
+                                [relationship.relationshipId]: event.target.value,
+                              }))
+                            }
+                            value={
+                              changeCoachTargets[relationship.relationshipId] ?? ""
+                            }
+                          >
+                            <option value="">새 담당 코치 선택</option>
+                            {data.assignData.coaches
+                              .filter(
+                                (coach) =>
+                                  coach.profileId !== relationship.coachProfileId &&
+                                  coach.profileId !== relationship.coacheeProfileId,
+                              )
+                              .map((coach) => (
+                                <option key={coach.profileId} value={coach.profileId}>
+                                  {coach.label}
+                                </option>
+                              ))}
+                          </select>
+                          <button
+                            aria-label={`${relationship.coacheeLabel} 코치이의 담당 코치 변경`}
+                            className="rounded-control border border-indigo-200 px-3 py-1.5 text-xs font-medium text-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
+                            disabled={
+                              changingRelationshipId !== null ||
+                              endingRelationshipId !== null ||
+                              !changeCoachTargets[relationship.relationshipId]
+                            }
+                            onClick={() =>
+                              handleChangeCoach(
+                                relationship.relationshipId,
+                                relationship.coachProfileId,
+                                relationship.coachLabel,
+                                relationship.coacheeLabel,
+                              )
+                            }
+                            type="button"
+                          >
+                            {changingRelationshipId === relationship.relationshipId
+                              ? "변경 중..."
+                              : "담당 코치 변경"}
+                          </button>
+                        </div>
                         <button
                           aria-label={`${relationship.coachLabel} 코치와 ${relationship.coacheeLabel} 코치이의 코칭 관계 종료`}
-                          className="rounded-control border border-rose-200 px-3 py-1.5 text-xs font-medium text-rose-700 disabled:cursor-not-allowed disabled:opacity-50"
-                          disabled={endingRelationshipId !== null}
+                          className="self-start rounded-control border border-rose-200 px-3 py-1.5 text-xs font-medium text-rose-700 disabled:cursor-not-allowed disabled:opacity-50"
+                          disabled={
+                            endingRelationshipId !== null ||
+                            changingRelationshipId !== null
+                          }
                           onClick={() =>
                             handleEndRelationship(
                               relationship.relationshipId,
@@ -830,6 +990,7 @@ export function GenealogyAssignPanel({ data }: AssignPanelProps) {
                             ? "종료 중..."
                             : "관계 종료"}
                         </button>
+                        </div>
                       ) : null}
                     </td>
                   </tr>
