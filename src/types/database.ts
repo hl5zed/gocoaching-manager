@@ -2122,6 +2122,10 @@ export type Database = {
           p_email: string;
           p_full_name?: string | null;
           p_display_name?: string | null;
+          // 0067: 국가·직분·세대를 수락 트랜잭션 안에서 저장한다.
+          p_country_id?: string | null;
+          p_ministry_position?: string | null;
+          p_generation_number?: number | null;
         };
         Returns: Json;
       };

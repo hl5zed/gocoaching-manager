@@ -40,31 +40,6 @@ type AcceptInvitationRpcResponse = {
   error: RpcError | null;
 };
 
-type InvitationProfileUpdate = {
-  country_id: string | null;
-  generation_number: number | null;
-  ministry_position: string | null;
-};
-
-type InvitationAcceptanceRow = {
-  accepted_at: string | null;
-  accepted_by: string | null;
-  id: string;
-  invited_email: string;
-  status: string;
-};
-
-type ProfilesUpdateTable = {
-  update: (values: InvitationProfileUpdate) => {
-    eq: (column: "id", value: string) => {
-      is: (
-        column: "deleted_at",
-        value: null,
-      ) => Promise<{ error: { message?: string } | null }>;
-    };
-  };
-};
-
 function jsonError(status: number, code: string, message: string) {
   return NextResponse.json(
     {
@@ -229,6 +204,12 @@ function getRpcStatus(error: RpcError) {
         code: "INVITE_ALREADY_USED",
         message: "이미 사용된 초대입니다.",
       };
+    case "INVITE_EMAIL_MISMATCH":
+      return {
+        status: 403,
+        code: "INVITATION_EMAIL_MISMATCH",
+        message: "이 초대는 현재 로그인한 이메일 계정과 일치하지 않습니다.",
+      };
     case "INVITE_EXPIRED":
       return {
         status: 410,
@@ -256,120 +237,6 @@ function callAcceptInvitationRpc(
   };
 
   return typedClient.rpc("accept_invitation", args);
-}
-
-async function ensureInvitationMarkedAccepted({
-  authEmail,
-  invitationId,
-  profileId,
-  serviceClient,
-}: {
-  authEmail: string;
-  invitationId: string;
-  profileId: string;
-  serviceClient: SupabaseClient;
-}) {
-  const invitationsTable = serviceClient.from("invitations") as any;
-  const { data: currentInvitation, error: currentInvitationError } =
-    await invitationsTable
-      .select("id, invited_email, status, accepted_at, accepted_by")
-      .eq("id", invitationId)
-      .is("deleted_at", null)
-      .maybeSingle();
-
-  if (currentInvitationError || !currentInvitation) {
-    return {
-      data: null,
-      error:
-        currentInvitationError?.message ??
-        "Accepted invitation could not be verified.",
-    };
-  }
-
-  const invitation = currentInvitation as InvitationAcceptanceRow;
-
-  if (normalizeEmail(invitation.invited_email) !== authEmail) {
-    return {
-      data: null,
-      error: "Accepted invitation email does not match current user.",
-    };
-  }
-
-  if (invitation.accepted_by !== null && invitation.accepted_by !== profileId) {
-    return {
-      data: null,
-      error: "Accepted invitation belongs to a different profile.",
-    };
-  }
-
-  if (
-    invitation.status === "accepted" &&
-    invitation.accepted_at !== null &&
-    invitation.accepted_by === profileId
-  ) {
-    return {
-      data: invitation,
-      error: null,
-    };
-  }
-
-  if (["revoked", "expired", "cancelled", "canceled"].includes(invitation.status)) {
-    return {
-      data: null,
-      error: "Invitation is no longer acceptable.",
-    };
-  }
-
-  if (invitation.status !== "pending" && invitation.status !== "accepted") {
-    return {
-      data: null,
-      error: "Invitation status cannot be marked accepted.",
-    };
-  }
-
-  const acceptedAt = invitation.accepted_at ?? new Date().toISOString();
-  const { data: updatedInvitation, error: updateError } = await invitationsTable
-    .update({
-      status: "accepted",
-      accepted_at: acceptedAt,
-      accepted_by: profileId,
-      updated_at: new Date().toISOString(),
-    })
-    .eq("id", invitation.id)
-    .eq("invited_email", invitation.invited_email)
-    .is("deleted_at", null)
-    .in("status", ["pending", "accepted"])
-    .or(`accepted_by.is.null,accepted_by.eq.${profileId}`)
-    .select("id, invited_email, status, accepted_at, accepted_by")
-    .maybeSingle();
-
-  if (updateError || !updatedInvitation) {
-    return {
-      data: null,
-      error:
-        updateError?.message ??
-        "Accepted invitation could not be updated with the expected state.",
-    };
-  }
-
-  const normalizedUpdatedInvitation =
-    updatedInvitation as InvitationAcceptanceRow;
-
-  if (
-    normalizedUpdatedInvitation.status !== "accepted" ||
-    normalizedUpdatedInvitation.accepted_at === null ||
-    normalizedUpdatedInvitation.accepted_by !== profileId
-  ) {
-    return {
-      data: null,
-      error: "Accepted invitation verification failed after update.",
-    };
-  }
-
-  return {
-    data: normalizedUpdatedInvitation,
-    error: null,
-  };
 }
 
 export async function POST(request: Request) {
@@ -473,6 +340,9 @@ export async function POST(request: Request) {
     p_email: authEmail,
     p_full_name: null,
     p_display_name: getDisplayNameFromEmail(authEmail),
+    p_country_id: countryId.value,
+    p_ministry_position: ministryPosition.value,
+    p_generation_number: generationNumber.value,
   });
 
   if (error) {
@@ -495,49 +365,6 @@ export async function POST(request: Request) {
     );
   }
 
-  const invitationAcceptance = await ensureInvitationMarkedAccepted({
-    authEmail,
-    invitationId: acceptedInvitation.invitation.id,
-    profileId: acceptedInvitation.profile_id,
-    serviceClient,
-  });
-
-  if (invitationAcceptance.error || !invitationAcceptance.data) {
-    logServerError(
-      "INVITATION_STATUS_UPDATE_FAILED",
-      invitationAcceptance.error ??
-        "Accepted invitation status verification failed.",
-    );
-    return jsonError(
-      500,
-      "INVITATION_STATUS_UPDATE_FAILED",
-      "초대 수락 상태를 저장하는 중 오류가 발생했습니다.",
-    );
-  }
-
-  const profileUpdate: InvitationProfileUpdate = {
-    country_id: countryId.value,
-    ministry_position: ministryPosition.value,
-    generation_number: generationNumber.value,
-  };
-  const profilesTable = serviceClient.from("profiles") as unknown as ProfilesUpdateTable;
-  const { error: profileUpdateError } = await profilesTable
-    .update(profileUpdate)
-    .eq("id", acceptedInvitation.profile_id)
-    .is("deleted_at", null);
-
-  if (profileUpdateError) {
-    logServerError(
-      "INVITATION_PROFILE_UPDATE_FAILED",
-      profileUpdateError.message ?? "Failed to update invitation profile fields.",
-    );
-    return jsonError(
-      500,
-      "INVITATION_PROFILE_UPDATE_FAILED",
-      "초대 수락 후 프로필 정보를 저장하는 중 오류가 발생했습니다.",
-    );
-  }
-
   return NextResponse.json(
     {
       ok: true,
@@ -545,7 +372,7 @@ export async function POST(request: Request) {
         invitation_id: acceptedInvitation.invitation.id,
         profile_id: acceptedInvitation.profile_id,
         role: acceptedInvitation.role,
-        status: invitationAcceptance.data.status,
+        status: acceptedInvitation.invitation.status,
       },
     },
     {

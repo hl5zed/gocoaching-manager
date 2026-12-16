@@ -1,4 +1,6 @@
 import { createHash } from "crypto";
+import Link from "next/link";
+import { getSession } from "@/lib/auth/getSession";
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
 import { getActiveGlobalGenerationOptions } from "@/lib/api/admin/generations";
 import type { ScopeType, UserRole } from "@/types/database";
@@ -40,6 +42,11 @@ type InvitationLookupResult =
   | {
       status: "valid";
       invitation: InvitationPreview;
+      message: string;
+    }
+  | {
+      status: "already_accepted";
+      invitation: null;
       message: string;
     }
   | {
@@ -109,28 +116,63 @@ async function lookupInvitation(
   }
 
   const tokenHash = hashToken(rawToken);
-  const invitationsTable = serviceClient.from("invitations") as any;
-  const { data, error } = await invitationsTable
-    .select("invited_email, invited_role, scope_type, expires_at")
+  const invalidResult: InvitationLookupResult = {
+    status: "invalid",
+    invitation: null,
+    message: "유효하지 않거나 만료된 초대입니다.",
+  };
+  const { data, error } = await serviceClient
+    .from("invitations")
+    .select("invited_email, invited_role, scope_type, expires_at, status, accepted_by")
     .eq("token_hash", tokenHash)
-    .eq("status", "pending")
     .is("deleted_at", null)
-    .gt("expires_at", new Date().toISOString())
     .maybeSingle();
 
   if (error || !data) {
+    return invalidResult;
+  }
+
+  if (
+    data.status === "pending" &&
+    new Date(data.expires_at).getTime() > Date.now()
+  ) {
     return {
-      status: "invalid",
-      invitation: null,
-      message: "유효하지 않거나 만료된 초대입니다.",
+      status: "valid",
+      invitation: {
+        invited_email: data.invited_email,
+        invited_role: data.invited_role,
+        scope_type: data.scope_type,
+        expires_at: data.expires_at,
+      },
+      message: "이 초대는 유효합니다",
     };
   }
 
-  return {
-    status: "valid",
-    invitation: data as InvitationPreview,
-    message: "이 초대는 유효합니다",
-  };
+  // 지금 로그인한 계정이 이미 수락한 초대면 오류 대신 수락 완료로 안내한다.
+  if (data.status === "accepted" && data.accepted_by) {
+    const session = await getSession();
+
+    if (session.user) {
+      const { data: profile } = await serviceClient
+        .from("profiles")
+        .select("id")
+        .eq("auth_user_id", session.user.id)
+        .is("deleted_at", null)
+        .neq("status", "anonymized")
+        .limit(1)
+        .maybeSingle();
+
+      if (profile?.id === data.accepted_by) {
+        return {
+          status: "already_accepted",
+          invitation: null,
+          message: "이미 수락한 초대입니다.",
+        };
+      }
+    }
+  }
+
+  return invalidResult;
 }
 
 async function loadCountries(): Promise<CountryOption[]> {
@@ -215,6 +257,16 @@ export default async function AcceptInvitationPage({
                 scopeType={result.invitation.scope_type}
                 token={token}
               />
+            </div>
+          ) : result.status === "already_accepted" ? (
+            <div className="rounded-control border border-emerald-200 bg-emerald-50 px-4 py-3 text-emerald-900">
+              <p className="font-semibold">{result.message}</p>
+              <p className="mt-1 text-sm">
+                초대 역할이 계정에 적용되어 있습니다. 대시보드에서 이어서 진행해 주세요.
+              </p>
+              <Link className="mt-2 inline-block text-sm underline" href="/dashboard">
+                대시보드로 이동
+              </Link>
             </div>
           ) : (
             <div className="rounded-control border border-red-200 bg-red-50 px-4 py-3 text-red-800">
