@@ -33,6 +33,10 @@ const MAX_DB_PREFILTER_PROFILE_IDS = 200;
 const DEFAULT_PAGE_SIZE = 20;
 const MAX_PAGE_SIZE = 50;
 const AFFILIATION_LOOKUP_CACHE_TTL_MS = 5 * 60 * 1000;
+// 페이지 이동 때 요약 카드 숫자를 위해 전체를 다시 계산하지 않도록 잠깐 저장해 둔다.
+// 월 실적을 저장한 직후 최대 이 시간만큼 요약 숫자가 늦게 바뀔 수 있다(표 행은 매번 최신).
+const PROGRESS_OVERVIEW_CACHE_TTL_MS = 60 * 1000;
+const PROGRESS_OVERVIEW_CACHE_MAX_ENTRIES = 200;
 
 type ServiceSupabaseClient = NonNullable<
   ReturnType<typeof createSupabaseServiceClient>["client"]
@@ -196,6 +200,15 @@ type LookupCacheEntry = {
 };
 
 const affiliationLookupCache = new Map<string, LookupCacheEntry>();
+
+type ProgressOverviewCacheEntry = {
+  expiresAt: number;
+  averageRow: CoachMakerMoksilgiProgressAverageRow;
+  overview: ReturnType<typeof buildProgressOverview>;
+  upToCurrentRate: number;
+};
+
+const progressOverviewCache = new Map<string, ProgressOverviewCacheEntry>();
 
 export type CoachMakerMoksilgiProgressFilters = {
   year: number;
@@ -1318,6 +1331,76 @@ function buildRelationshipProgressRows({
   });
 }
 
+/**
+ * 요약 캐시 키. 보는 사람·역할 범위·연도·시간대·서버 조회 조건이 모두 같을 때만 같은 숫자를 쓴다.
+ * 페이지 번호·크기는 요약 숫자와 무관하므로 넣지 않는다.
+ */
+function buildProgressOverviewCacheKey({
+  filters,
+  profileId,
+  roles,
+  timezone,
+  year,
+}: {
+  filters: CoachMakerMoksilgiProgressFilters;
+  profileId: string;
+  roles: ScopedRoleRow[];
+  timezone: string;
+  year: number;
+}) {
+  const roleKeys = roles
+    .map((role) => `${role.role}:${role.scope_type}:${role.scope_id ?? ""}`)
+    .sort();
+
+  return JSON.stringify([
+    profileId,
+    roleKeys,
+    year,
+    timezone,
+    filters.teamName ?? null,
+    filters.regionName ?? null,
+    filters.roleLabel ?? null,
+    filters.generationLabel ?? null,
+    filters.search ?? null,
+  ]);
+}
+
+function getCachedProgressOverview(cacheKey: string) {
+  const cached = progressOverviewCache.get(cacheKey);
+
+  if (!cached) return null;
+
+  if (cached.expiresAt <= Date.now()) {
+    progressOverviewCache.delete(cacheKey);
+    return null;
+  }
+
+  return cached;
+}
+
+function setCachedProgressOverview(
+  cacheKey: string,
+  entry: Omit<ProgressOverviewCacheEntry, "expiresAt">,
+) {
+  const now = Date.now();
+
+  for (const [key, value] of progressOverviewCache) {
+    if (value.expiresAt <= now) progressOverviewCache.delete(key);
+  }
+
+  // 상한을 넘으면 가장 먼저 넣은 항목부터 지운다(Map은 넣은 순서를 유지한다).
+  while (progressOverviewCache.size >= PROGRESS_OVERVIEW_CACHE_MAX_ENTRIES) {
+    const oldestKey = progressOverviewCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    progressOverviewCache.delete(oldestKey);
+  }
+
+  progressOverviewCache.set(cacheKey, {
+    ...entry,
+    expiresAt: now + PROGRESS_OVERVIEW_CACHE_TTL_MS,
+  });
+}
+
 export async function getCoachMakerMoksilgiProgress(
   filters: CoachMakerMoksilgiProgressFilters,
 ): Promise<GetCoachMakerMoksilgiProgressResult> {
@@ -1600,6 +1683,18 @@ export async function getCoachMakerMoksilgiProgress(
   let planRows: PlanRow[] = [];
   let overviewPlanRows: PlanRow[] = [];
   let paginatedTotalRows: number | null = null;
+  const overviewCacheKey = requestedPagination.isPaginated
+    ? buildProgressOverviewCacheKey({
+        filters,
+        profileId,
+        roles: (roles ?? []) as ScopedRoleRow[],
+        timezone: effectiveTimezone,
+        year: selectedYear,
+      })
+    : null;
+  // 페이지 단위 요청에서 요약이 저장돼 있으면 전체 기획안 조회·전체 성취율 계산을 건너뛴다.
+  const cachedOverview = overviewCacheKey ? getCachedProgressOverview(overviewCacheKey) : null;
+  perf.mark("cache.progress_overview", cachedOverview ? 1 : 0);
 
   if (requestedPagination.isPaginated) {
     const pageFrom = (requestedPagination.page - 1) * requestedPagination.pageSize;
@@ -1628,8 +1723,11 @@ export async function getCoachMakerMoksilgiProgress(
           plansFilterOptions,
         ),
         plansSelectQuery().range(pageFrom, pageTo),
-        // 개요·인쇄용 전체 목록: 1000행에서 잘리지 않도록 끝까지 페이징한다(정렬 마지막 키 id로 경계 안정).
-        fetchAllPages<PlanRow>((from, to) => plansSelectQuery().range(from, to)),
+        // 요약용 전체 목록: 1000행에서 잘리지 않도록 끝까지 페이징한다(정렬 마지막 키 id로 경계 안정).
+        // 요약이 저장돼 있으면 읽지 않는다.
+        cachedOverview
+          ? Promise.resolve({ data: [] as PlanRow[], error: null })
+          : fetchAllPages<PlanRow>((from, to) => plansSelectQuery().range(from, to)),
       ]);
 
     const { data: plans, error: plansError } = plansPageResult;
@@ -1646,7 +1744,8 @@ export async function getCoachMakerMoksilgiProgress(
     }
 
     planRows = (plans ?? []) as PlanRow[];
-    overviewPlanRows = (allPlans ?? []) as PlanRow[];
+    // 요약이 저장돼 있으면 현재 페이지 기획안만 계산한다.
+    overviewPlanRows = cachedOverview ? planRows : ((allPlans ?? []) as PlanRow[]);
     paginatedTotalRows = count ?? 0;
     perf.mark("data.plans_query", planRows.length);
     perf.mark("data.overview_plans_query", overviewPlanRows.length);
@@ -1862,16 +1961,39 @@ export async function getCoachMakerMoksilgiProgress(
         timezone: effectiveTimezone,
       })
     : overviewFilteredRows;
-  const printRows = buildPrintRows(overviewFilteredRows);
-  const summary = buildProgressSummary(printRows);
-  const overview = buildProgressOverview(printRows);
+  const fullRows = buildPrintRows(overviewFilteredRows);
+  let summary: ReturnType<typeof buildProgressSummary>;
+  let overview: ReturnType<typeof buildProgressOverview>;
+
+  if (cachedOverview) {
+    summary = {
+      averageRow: cachedOverview.averageRow,
+      upToCurrentRate: cachedOverview.upToCurrentRate,
+    };
+    overview = cachedOverview.overview;
+  } else {
+    summary = buildProgressSummary(fullRows);
+    overview = buildProgressOverview(fullRows);
+
+    if (overviewCacheKey) {
+      setCachedProgressOverview(overviewCacheKey, {
+        averageRow: summary.averageRow,
+        overview,
+        upToCurrentRate: summary.upToCurrentRate,
+      });
+    }
+  }
+
   const pagination = buildPaginationMeta({
     ...requestedPagination,
-    totalRows: paginatedTotalRows ?? printRows.length,
+    totalRows: paginatedTotalRows ?? fullRows.length,
   });
+  // 인쇄용 전체 행은 페이지 없이 부르는 곳(인쇄 페이지·대시보드·보고서)에만 만든다.
+  // 페이지 단위 목록 화면은 인쇄용 행을 쓰지 않는다.
+  const printRows = requestedPagination.isPaginated ? [] : fullRows;
   const tableRows = requestedPagination.isPaginated
     ? tableFilteredRows.map((row, index) => ({ ...row, index: index + 1 }))
-    : buildTableRows(printRows, pagination);
+    : buildTableRows(fullRows, pagination);
   // 행은 기획안 updated_at 최신순이다. 같은 회원의 기획안이 여럿이면 가장 최근 것(첫 행)을 관계 보기에 쓴다.
   const firstRowByProfileId = (rows: CoachMakerMoksilgiProgressRow[]) => {
     const byProfileId = new Map<string, CoachMakerMoksilgiProgressRow>();
@@ -1888,12 +2010,14 @@ export async function getCoachMakerMoksilgiProgress(
     rowsByProfileId,
     summariesByPlanId,
   });
-  const printRelationshipRows = buildRelationshipProgressRows({
-    profilesById: profileById,
-    relationships: activeRelationships,
-    rowsByProfileId: printRowsByProfileId,
-    summariesByPlanId,
-  });
+  const printRelationshipRows = requestedPagination.isPaginated
+    ? []
+    : buildRelationshipProgressRows({
+        profilesById: profileById,
+        relationships: activeRelationships,
+        rowsByProfileId: printRowsByProfileId,
+        summariesByPlanId,
+      });
 
   perf.mark("build.rows", overviewFilteredRows.length);
   perf.mark("build.table_rows", tableRows.length);
