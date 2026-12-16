@@ -146,16 +146,16 @@ type WeeklyLogsListTable = {
 };
 
 type WeeklyLogsUpdateChain = {
-  eq: (
-    column: "id" | "coachee_profile_id",
-    value: string,
-  ) => WeeklyLogsUpdateChain;
+  eq: {
+    (column: "id" | "coachee_profile_id", value: string): WeeklyLogsUpdateChain;
+    (column: "version", value: number): WeeklyLogsUpdateChain;
+  };
   is: (
     column: "deleted_at",
     value: null,
   ) => {
     select: (columns: string) => {
-      single: () => Promise<{
+      maybeSingle: () => Promise<{
         data: WeeklyLogRecord | null;
         error: PostgrestErrorLike | null;
       }>;
@@ -232,12 +232,15 @@ export type SaveMyWeeklyLogResult =
       data: {
         relationshipId: string;
         status: WeeklyLogStatus;
+        weekStart: string;
+        /** 한 주 유예로 지난주 기록에 저장했는지 */
+        savedToPreviousWeek: boolean;
       };
     }
   | {
       ok: false;
       error: {
-        status: 400 | 401 | 404 | 500;
+        status: 400 | 401 | 404 | 409 | 500;
         code: string;
         message: string;
       };
@@ -368,6 +371,56 @@ function normalizeRelationshipId(value: unknown) {
 function normalizeIntent(value: unknown): WeeklyLogStatus | null {
   if (value === "draft" || value === "submitted") {
     return value;
+  }
+
+  return null;
+}
+
+/** 작성 화면이 본 기록 ID. 빈 문자열이면 "이번 주 기록이 없던 화면". 형식이 틀리면 undefined. */
+function normalizeExpectedWeeklyLogId(value: unknown): string | null | undefined {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  if (trimmed.length === 0) return null;
+  return /^[0-9a-f-]{36}$/i.test(trimmed) ? trimmed : undefined;
+}
+
+/** 작성 화면이 본 버전. 빈 값이면 null, 형식이 틀리면 undefined. */
+function normalizeExpectedVersion(value: unknown): number | null | undefined {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  if (trimmed.length === 0) return null;
+  if (!/^\d{1,9}$/.test(trimmed)) return undefined;
+  const parsed = Number(trimmed);
+  return parsed > 0 ? parsed : undefined;
+}
+
+function addDaysToDateKey(dateKey: string, days: number) {
+  const date = new Date(`${dateKey}T00:00:00.000Z`);
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+}
+
+/**
+ * 작성 화면이 보낸 주차를 저장 대상 주차로 확정한다.
+ * 이번 주 또는 바로 지난주(한 주 유예)만 허용하고, 그보다 오래된 주차나 미래 주차는 거절한다.
+ */
+function resolveTargetWeek(
+  requestedWeekStart: string,
+  currentWeek: { weekStart: string; weekEnd: string },
+) {
+  if (requestedWeekStart === currentWeek.weekStart) {
+    return currentWeek;
+  }
+
+  const previousWeekStart = addDaysToDateKey(currentWeek.weekStart, -7);
+
+  if (requestedWeekStart === previousWeekStart) {
+    return {
+      weekStart: previousWeekStart,
+      weekEnd: addDaysToDateKey(previousWeekStart, 6),
+    };
   }
 
   return null;
@@ -810,6 +863,14 @@ export async function saveMyWeeklyLog(input: {
   difficulty?: unknown;
   message_to_coach?: unknown;
   intent?: unknown;
+  /** 작성 화면이 보던 주차의 시작일(YYYY-MM-DD). */
+  week_start?: unknown;
+  /** 작성 화면이 보던 기록 ID. 빈 값이면 기록이 없던 화면. */
+  expected_weekly_log_id?: unknown;
+  /** 작성 화면이 보던 기록 버전. 빈 값이면 기록이 없던 화면. */
+  expected_version?: unknown;
+  /** 작성 화면이 기록을 불러온 코칭 관계 ID. 다른 관계를 골라 저장하면 기록이 없던 화면으로 본다. */
+  expected_relationship_id?: unknown;
 }): Promise<SaveMyWeeklyLogResult> {
   const me = await getCurrentProfileAndRoles();
 
@@ -837,6 +898,13 @@ export async function saveMyWeeklyLog(input: {
 
   const relationshipId = normalizeRelationshipId(input.relationship_id);
   const intent = normalizeIntent(input.intent);
+  const requestedWeekStart = normalizeWeekStartDate(
+    typeof input.week_start === "string" ? input.week_start : null,
+  );
+  const expectedWeeklyLogId = normalizeExpectedWeeklyLogId(
+    input.expected_weekly_log_id,
+  );
+  const expectedVersion = normalizeExpectedVersion(input.expected_version);
   const gratitude = normalizeTextarea(input.gratitude, "감사 제목");
   const prayerRequest = normalizeTextarea(
     input.prayer_request,
@@ -870,6 +938,23 @@ export async function saveMyWeeklyLog(input: {
         status: 400,
         code: "INVALID_STATUS",
         message: "올바른 저장 작업을 선택해 주세요.",
+      },
+    };
+  }
+
+  if (
+    !requestedWeekStart ||
+    expectedWeeklyLogId === undefined ||
+    expectedVersion === undefined ||
+    (expectedWeeklyLogId === null) !== (expectedVersion === null)
+  ) {
+    return {
+      ok: false,
+      error: {
+        status: 400,
+        code: "INVALID_WEEKLY_LOG_CONTEXT",
+        message:
+          "작성 화면 정보가 올바르지 않습니다. 화면을 새로 불러온 뒤 다시 저장해 주세요.",
       },
     };
   }
@@ -950,6 +1035,30 @@ export async function saveMyWeeklyLog(input: {
 
   const effectiveTimezone = getEffectiveTimezone(me.data.profile.timezone);
   const currentWeek = getCurrentWeekRange(effectiveTimezone);
+  const targetWeek = resolveTargetWeek(requestedWeekStart, currentWeek);
+
+  if (!targetWeek) {
+    return {
+      ok: false,
+      error: {
+        status: 409,
+        code: "WEEKLY_LOG_WEEK_EXPIRED",
+        message:
+          "작성하던 주차가 지나 저장할 수 없습니다. 화면을 새로 불러와 이번 주 기록을 작성해 주세요.",
+      },
+    };
+  }
+
+  const versionConflictError = {
+    ok: false as const,
+    error: {
+      status: 409 as const,
+      code: "WEEKLY_LOG_VERSION_CONFLICT",
+      message:
+        "다른 화면에서 이 주간 기록이 먼저 저장되었습니다. 화면을 새로 불러온 뒤 다시 저장해 주세요.",
+    },
+  };
+
   const weeklyLogsTable = createWeeklyLogsTable(serviceClient);
   const { data: existingLog, error: existingLogError } = await weeklyLogsTable
     .select(
@@ -957,7 +1066,7 @@ export async function saveMyWeeklyLog(input: {
     )
     .eq("relationship_id", selectedRelationship.id)
     .eq("coachee_profile_id", me.data.profile.id)
-    .eq("week_start", currentWeek.weekStart)
+    .eq("week_start", targetWeek.weekStart)
     .is("deleted_at", null)
     .maybeSingle();
 
@@ -976,6 +1085,29 @@ export async function saveMyWeeklyLog(input: {
     };
   }
 
+  // 작성 화면이 본 기록과 지금 저장된 기록이 같은지 확인한다.
+  // 화면에 기록이 없었는데 지금은 있거나, 기록 ID·버전이 다르면 다른 화면에서 먼저 저장된 것이다.
+  // 선택 칸에서 화면이 불러온 관계와 다른 관계를 골랐다면 그 관계의 기록은 본 적이 없으므로 "기록 없음"으로 본다.
+  const expectedRelationshipId = normalizeRelationshipId(
+    input.expected_relationship_id,
+  );
+  const sameRelationshipAsScreen =
+    expectedRelationshipId.length === 0 ||
+    expectedRelationshipId === selectedRelationship.id;
+  const screenWeeklyLogId = sameRelationshipAsScreen ? expectedWeeklyLogId : null;
+  const screenVersion = sameRelationshipAsScreen ? expectedVersion : null;
+
+  if (existingLog) {
+    if (
+      existingLog.id !== screenWeeklyLogId ||
+      existingLog.version !== screenVersion
+    ) {
+      return versionConflictError;
+    }
+  } else if (screenWeeklyLogId !== null) {
+    return versionConflictError;
+  }
+
   const now = new Date().toISOString();
   const nextStatus: WeeklyLogStatus = intent;
 
@@ -983,8 +1115,8 @@ export async function saveMyWeeklyLog(input: {
     const insertPayload: WeeklyLogInsert = {
       relationship_id: selectedRelationship.id,
       coachee_profile_id: me.data.profile.id,
-      week_start: currentWeek.weekStart,
-      week_end: currentWeek.weekEnd,
+      week_start: targetWeek.weekStart,
+      week_end: targetWeek.weekEnd,
       gratitude: gratitude.value,
       prayer_request: prayerRequest.value,
       progress_summary: progressSummary.value,
@@ -1005,6 +1137,11 @@ export async function saveMyWeeklyLog(input: {
       .single();
 
     if (insertError) {
+      // 같은 관계·주차 고유 인덱스 위반: 다른 화면이 거의 동시에 처음 기록을 만든 경우
+      if (insertError.code === "23505") {
+        return versionConflictError;
+      }
+
       logServerError(
         "MY_WEEKLY_LOG_CREATE_FAILED",
         insertError.message ?? "Weekly log create failed.",
@@ -1019,6 +1156,19 @@ export async function saveMyWeeklyLog(input: {
       };
     }
   } else {
+    // 제출한 기록을 임시 저장으로 되돌리는 것은 허용하지 않는다(제출 취소는 별도 절차).
+    if (existingLog.status === "submitted" && nextStatus === "draft") {
+      return {
+        ok: false,
+        error: {
+          status: 409,
+          code: "WEEKLY_LOG_ALREADY_SUBMITTED",
+          message:
+            "이미 제출한 주간 기록은 임시 저장으로 되돌릴 수 없습니다. 내용을 고친 뒤 다시 제출해 주세요.",
+        },
+      };
+    }
+
     const updatePayload: WeeklyLogUpdate = {
       gratitude: gratitude.value,
       prayer_request: prayerRequest.value,
@@ -1031,15 +1181,17 @@ export async function saveMyWeeklyLog(input: {
       updated_at: now,
     };
 
-    const { error: updateError } = await weeklyLogsTable
+    // 화면이 본 버전과 같을 때만 바꾼다. 그 사이 다른 저장이 끼어들면 바뀐 행이 없다.
+    const { data: updatedLog, error: updateError } = await weeklyLogsTable
       .update(updatePayload)
       .eq("id", existingLog.id)
       .eq("coachee_profile_id", me.data.profile.id)
+      .eq("version", existingLog.version)
       .is("deleted_at", null)
       .select(
         "id, relationship_id, coachee_profile_id, week_start, week_end, gratitude, prayer_request, progress_summary, difficulty, message_to_coach, status, version, submitted_at, created_at, updated_at",
       )
-      .single();
+      .maybeSingle();
 
     if (updateError) {
       logServerError(
@@ -1055,6 +1207,10 @@ export async function saveMyWeeklyLog(input: {
       },
     };
   }
+
+    if (!updatedLog) {
+      return versionConflictError;
+    }
   }
 
   return {
@@ -1062,6 +1218,8 @@ export async function saveMyWeeklyLog(input: {
     data: {
       relationshipId: selectedRelationship.id,
       status: nextStatus,
+      weekStart: targetWeek.weekStart,
+      savedToPreviousWeek: targetWeek.weekStart !== currentWeek.weekStart,
     },
   };
 }

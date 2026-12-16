@@ -246,6 +246,10 @@ export default async function MyWeeklyLogPage({
       difficulty: formData.get("difficulty"),
       message_to_coach: formData.get("message_to_coach"),
       intent: formData.get("intent"),
+      week_start: formData.get("week_start"),
+      expected_weekly_log_id: formData.get("expected_weekly_log_id"),
+      expected_version: formData.get("expected_version"),
+      expected_relationship_id: formData.get("expected_relationship_id"),
     });
 
     const relationshipId = formData.get("relationship_id");
@@ -262,8 +266,11 @@ export default async function MyWeeklyLogPage({
       );
     }
 
-    const nextSuccess =
-      saveResult.data.status === "submitted"
+    const nextSuccess = saveResult.data.savedToPreviousWeek
+      ? saveResult.data.status === "submitted"
+        ? `작성하던 지난주(${saveResult.data.weekStart} 시작) 기록으로 제출했습니다.`
+        : `작성하던 지난주(${saveResult.data.weekStart} 시작) 기록으로 임시 저장했습니다.`
+      : saveResult.data.status === "submitted"
         ? "주간 기록을 제출했습니다."
         : "주간 기록을 임시 저장했습니다.";
     const separator = relationshipQuery ? "&" : "?";
@@ -464,6 +471,31 @@ export default async function MyWeeklyLogPage({
                     </div>
                   ) : null}
                   <form action={saveWeeklyLog} className="mt-5 space-y-5">
+                    {/* 작성 화면이 본 주차·기록·버전. 서버가 저장 시점의 상태와 비교한다. */}
+                    <input
+                      name="week_start"
+                      type="hidden"
+                      value={currentWeek.weekStart}
+                    />
+                    <input
+                      name="expected_relationship_id"
+                      type="hidden"
+                      value={result.data.selectedRelationshipId ?? ""}
+                    />
+                    <input
+                      name="expected_weekly_log_id"
+                      type="hidden"
+                      value={result.data.weeklyLog?.id ?? ""}
+                    />
+                    <input
+                      name="expected_version"
+                      type="hidden"
+                      value={
+                        result.data.weeklyLog
+                          ? String(result.data.weeklyLog.version)
+                          : ""
+                      }
+                    />
                     {result.data.relationships.length > 1 && (
                       <div>
                         <label
@@ -600,18 +632,25 @@ export default async function MyWeeklyLogPage({
                       />
                     </div>
 
+                    {result.data.weeklyLog?.status === "submitted" ? (
+                      <p className="text-sm text-ink-muted">
+                        이미 제출한 기록입니다. 내용을 고친 뒤 다시 제출할 수 있고, 임시 저장으로 되돌릴 수는 없습니다.
+                      </p>
+                    ) : null}
                     <div className="flex flex-wrap items-center gap-3">
-                      <button
-                        className="rounded-control border border-line-base px-5 py-2.5 font-medium text-ink-base"
-                        name="intent"
-                        type="submit"
-                        value="draft"
-                      >
-                        <I18nText
-                          k="myCoaching.weeklyLog.form.saveDraft"
-                          fallback="임시 저장"
-                        />
-                      </button>
+                      {result.data.weeklyLog?.status === "submitted" ? null : (
+                        <button
+                          className="rounded-control border border-line-base px-5 py-2.5 font-medium text-ink-base"
+                          name="intent"
+                          type="submit"
+                          value="draft"
+                        >
+                          <I18nText
+                            k="myCoaching.weeklyLog.form.saveDraft"
+                            fallback="임시 저장"
+                          />
+                        </button>
+                      )}
                       <button
                         className="rounded-control bg-navy-900 px-5 py-2.5 font-medium text-white"
                         name="intent"
