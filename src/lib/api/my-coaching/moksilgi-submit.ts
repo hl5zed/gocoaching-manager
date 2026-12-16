@@ -3,7 +3,6 @@ import { getVerifiedProfileId } from "@/lib/auth/verified-identity";
 import { toSafeDbErrorLog } from "@/lib/logging/safe-db-error";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
-import { createMoksilgiVersion } from "./moksilgi-versions";
 
 export type SubmitMoksilgiResult =
   | { ok: true }
@@ -40,98 +39,36 @@ export async function submitMoksilgiToCoach(
 
   const profileId = profileRaw.id;
 
-  const { data: planRaw, error: planError } = await supabase
-    .from("moksilgi_plans")
-    .select("id, version_number, version_type, status")
-    .eq("id", planId)
-    .eq("profile_id", profileId)
-    .eq("status", "active")
-    .is("deleted_at", null)
-    .maybeSingle();
-
-  if (planError || !planRaw) {
-    return { ok: false, error: "목실기 정보를 찾을 수 없습니다." };
-  }
-
-  const plan = planRaw;
-
-  if (plan.version_type === "submitted") {
-    return { ok: false, error: "이미 코치에게 제출된 상태입니다." };
-  }
-
-  if (plan.version_type === "approved") {
-    return { ok: false, error: "이미 코치가 승인한 목실기입니다." };
-  }
-
-  const isResubmit = plan.version_type === "review_requested";
-  const changeReason = isResubmit ? "보완 후 재제출" : "코치에게 제출";
-  const nextVersionNumber = (plan.version_number ?? 1) + 1;
-  const now = new Date().toISOString();
-
-  // 읽은 버전 번호가 그대로일 때만 제출한다(동시 저장 시 같은 버전 번호를 두 번 쓰지 않도록).
-  const { data: updatedPlan, error: updateError } = await supabase
-    .from("moksilgi_plans")
-    .update({
-      version_number: nextVersionNumber,
-      version_type: "submitted",
-      change_reason: changeReason,
-      submitted_at: now,
-      approved_at: null,
-      approved_by_profile_id: null,
-      updated_at: now,
-    })
-    .eq("id", planId)
-    .eq("profile_id", profileId)
-    .eq("version_number", plan.version_number)
-    .is("deleted_at", null)
-    .select("id")
-    .maybeSingle();
-
-  if (updateError) {
-    console.error("[MOKSILGI_SUBMIT_UPDATE_FAILED]", toSafeDbErrorLog(updateError));
+  // 기획안 잠금·상태 확인·버전 올리기·제출 스냅샷 저장을 DB 함수(0071) 한 트랜잭션으로 처리한다.
+  // 스냅샷 저장이 실패하면 제출 전체가 되돌려진다.
+  const { client: serviceClient } = createSupabaseServiceClient();
+  if (!serviceClient) {
     return { ok: false, error: "제출에 실패했습니다." };
   }
 
-  if (!updatedPlan) {
-    return {
-      ok: false,
-      error: "목실기가 방금 다른 곳에서 바뀌었습니다. 화면을 새로고침한 뒤 다시 제출해 주세요.",
-    };
+  const { data, error } = await serviceClient.rpc("submit_my_moksilgi", {
+    p_plan_id: planId,
+    p_profile_id: profileId,
+  });
+
+  if (error) {
+    const message = error.message ?? "";
+    if (message.includes("MOKSILGI_SUBMIT_NOT_FOUND")) {
+      return { ok: false, error: "목실기 정보를 찾을 수 없습니다." };
+    }
+    if (message.includes("MOKSILGI_SUBMIT_ALREADY_SUBMITTED")) {
+      return { ok: false, error: "이미 코치에게 제출된 상태입니다." };
+    }
+    if (message.includes("MOKSILGI_SUBMIT_ALREADY_APPROVED")) {
+      return { ok: false, error: "이미 코치가 승인한 목실기입니다." };
+    }
+    console.error("[MOKSILGI_SUBMIT_FAILED]", toSafeDbErrorLog(error));
+    return { ok: false, error: "제출에 실패했습니다." };
   }
 
-  // 제출 버전 스냅샷 생성 (실패해도 제출 자체는 성공 처리)
-  const { client: serviceClient } = createSupabaseServiceClient();
-  if (serviceClient) {
-    const [areasResult, detailGoalsResult] = await Promise.all([
-      serviceClient
-        .from("moksilgi_goal_areas")
-        .select("*")
-        .eq("plan_id", planId)
-        .is("deleted_at", null),
-      serviceClient
-        .from("moksilgi_detail_goals")
-        .select("*")
-        .eq("plan_id", planId)
-        .is("deleted_at", null),
-    ]);
-
-    await createMoksilgiVersion({
-      plan_id: planId,
-      version_number: nextVersionNumber,
-      version_type: "submitted",
-      snapshot_json: {
-        plan: {
-          id: plan.id,
-          version_number: nextVersionNumber,
-          version_type: "submitted",
-          submitted_at: now,
-        },
-        goal_areas: areasResult.data ?? [],
-        detail_goals: detailGoalsResult.data ?? [],
-      },
-      change_reason: changeReason,
-      created_by: profileId,
-    });
+  if (!data || data.length !== 1) {
+    console.error("[MOKSILGI_SUBMIT_EMPTY_RESULT]");
+    return { ok: false, error: "제출에 실패했습니다." };
   }
 
   return { ok: true };

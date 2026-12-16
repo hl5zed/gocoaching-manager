@@ -2188,6 +2188,16 @@ export type Database = {
           plan_version_type: string;
         }[];
       };
+      submit_my_moksilgi: {
+        Args: {
+          p_plan_id: string;
+          p_profile_id: string;
+        };
+        Returns: {
+          version_id: string;
+          version_number: number;
+        }[];
+      };
       save_my_moksilgi_monthly_area_records: {
         Args: {
           p_plan_id: string;
