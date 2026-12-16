@@ -4,6 +4,7 @@ import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
 import { fetchAllByIdChunks, fetchAllPages } from "@/lib/supabase/fetch-in-chunks";
 import { createApiPerformanceLogger } from "@/lib/performance";
+import { BoundedTtlCache } from "@/lib/cache/bounded-ttl-cache";
 import { buildMoksilgiExcelSummary } from "@/lib/coaching/moksilgi-excel-rates";
 import {
   buildMoksilgiPeriodMonths,
@@ -33,6 +34,8 @@ const MAX_DB_PREFILTER_PROFILE_IDS = 200;
 const DEFAULT_PAGE_SIZE = 20;
 const MAX_PAGE_SIZE = 50;
 const AFFILIATION_LOOKUP_CACHE_TTL_MS = 5 * 60 * 1000;
+// 조회 조건마다 ID 조합 키가 생기므로 항목 수에 상한을 둔다.
+const AFFILIATION_LOOKUP_CACHE_MAX_ENTRIES = 200;
 // 페이지 이동 때 요약 카드 숫자를 위해 전체를 다시 계산하지 않도록 잠깐 저장해 둔다.
 // 월 실적을 저장한 직후 최대 이 시간만큼 요약 숫자가 늦게 바뀔 수 있다(표 행은 매번 최신).
 const PROGRESS_OVERVIEW_CACHE_TTL_MS = 60 * 1000;
@@ -194,12 +197,10 @@ type LookupQueryResult<TRow> = {
   data: TRow[];
   error: unknown;
 };
-type LookupCacheEntry = {
-  expiresAt: number;
-  rows: Array<{ id: string }>;
-};
-
-const affiliationLookupCache = new Map<string, LookupCacheEntry>();
+const affiliationLookupCache = new BoundedTtlCache<Array<{ id: string }>>({
+  maxEntries: AFFILIATION_LOOKUP_CACHE_MAX_ENTRIES,
+  ttlMs: AFFILIATION_LOOKUP_CACHE_TTL_MS,
+});
 
 type ProgressOverviewCacheEntry = {
   expiresAt: number;
@@ -530,8 +531,8 @@ async function getCachedLookupRows<TRow extends { id: string }>(
   const cacheKey = `${kind}:${lookupIds.join(",")}`;
   const cached = affiliationLookupCache.get(cacheKey);
 
-  if (cached && cached.expiresAt > Date.now()) {
-    return { data: cached.rows as TRow[], error: null };
+  if (cached) {
+    return { data: cached as TRow[], error: null };
   }
 
   const { data, error } = await loadRows(lookupIds);
@@ -544,10 +545,7 @@ async function getCachedLookupRows<TRow extends { id: string }>(
 
   // Affiliation data is editable in admin settings; this short server cache can delay
   // reflecting those edits for up to AFFILIATION_LOOKUP_CACHE_TTL_MS.
-  affiliationLookupCache.set(cacheKey, {
-    expiresAt: Date.now() + AFFILIATION_LOOKUP_CACHE_TTL_MS,
-    rows,
-  });
+  affiliationLookupCache.set(cacheKey, rows);
 
   return { data: rows, error: null };
 }
