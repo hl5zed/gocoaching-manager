@@ -1,7 +1,10 @@
 import { getSession } from "@/lib/auth/getSession";
 import { getVerifiedProfileId } from "@/lib/auth/verified-identity";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
-import { fetchAllPages } from "@/lib/supabase/fetch-in-chunks";
+import {
+  fetchAllByIdChunks,
+  fetchAllPages,
+} from "@/lib/supabase/fetch-in-chunks";
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
 import type {
   CoachingRelationshipStatus,
@@ -943,9 +946,6 @@ const SCOPE_AFFILIATION_COLUMN: Partial<Record<ScopeType, string>> = {
   church: "church_id",
 };
 
-/** 코치·코치이 id 목록을 나눠 조회할 때 한 요청에 넣는 최대 id 수 (URL 길이 제한 대비) */
-const RELATIONSHIP_PROFILE_CHUNK_SIZE = 100;
-
 /**
  * 관리자 범위에 해당하는 코칭 관계를 조회한다.
  * relationshipMatchesScope(배정·종료 판정)와 같은 기준으로,
@@ -1046,30 +1046,26 @@ async function loadRelationshipsForScopes({
     };
   }
 
-  const chunks: string[][] = [];
-
-  for (
-    let index = 0;
-    index < profileIdsResult.ids.length;
-    index += RELATIONSHIP_PROFILE_CHUNK_SIZE
-  ) {
-    chunks.push(
-      profileIdsResult.ids.slice(index, index + RELATIONSHIP_PROFILE_CHUNK_SIZE),
-    );
-  }
-
-  const chunkResults = await Promise.all(
-    chunks.map((chunk) => {
+  // 범위 회원 id를 묶음(150개)으로 나눠 조회한다. 동시 요청은 최대 3묶음으로 제한해
+  // 회원 수가 많아도 DB에 한꺼번에 몰리지 않게 한다.
+  const chunkResult = await fetchAllByIdChunks<RelationshipRow>(
+    profileIdsResult.ids,
+    (chunk, from, to) => {
       const idList = chunk.join(",");
 
-      return fetchAllPages<RelationshipRow>((from, to) =>
-        buildQuery()
-          .or(`coach_profile_id.in.(${idList}),coachee_profile_id.in.(${idList})`)
-          .order("id", { ascending: true })
-          .range(from, to),
-      );
-    }),
+      return buildQuery()
+        .or(`coach_profile_id.in.(${idList}),coachee_profile_id.in.(${idList})`)
+        .order("id", { ascending: true })
+        .range(from, to);
+    },
   );
+
+  if (chunkResult.error) {
+    return {
+      data: [],
+      error: chunkResult.error.message ?? "코칭 관계를 불러오지 못했습니다.",
+    };
+  }
 
   const merged = new Map<string, RelationshipRow>();
 
@@ -1077,17 +1073,8 @@ async function loadRelationshipsForScopes({
     merged.set(row.id, row);
   }
 
-  for (const result of chunkResults) {
-    if (result.error) {
-      return {
-        data: [],
-        error: result.error.message ?? "코칭 관계를 불러오지 못했습니다.",
-      };
-    }
-
-    for (const row of result.data) {
-      merged.set(row.id, row);
-    }
+  for (const row of chunkResult.data) {
+    merged.set(row.id, row);
   }
 
   return { data: Array.from(merged.values()), error: null };
@@ -2519,14 +2506,16 @@ export async function getAdminCoachingGenealogy(
   }
 
   try {
+    // 범위 안 관계를 한 번만 읽는다. 코치를 선택해도 후보 계산(다른 코치가 담당하는
+    // 코치이가 "미배정"으로 보이지 않게)에 전체 관계가 필요하므로, 선택한 코치의 관계는
+    // 같은 결과에서 메모리로 거른다(예전 coach_profile_id 조건 조회와 같은 결과).
     const { data: relationshipData, error: relationshipError } =
       await loadRelationshipsForScopes({
         client,
         scopes: access.scopes,
         status: filters.status,
-        coachProfileId: filters.coachProfileId,
+        coachProfileId: null,
       });
-    perf?.mark("data.relationships_query", relationshipData.length);
 
     if (relationshipError) {
       console.error("[COACHING_GENEALOGY_RELATIONSHIP_QUERY_FAILED]", {
@@ -2542,36 +2531,15 @@ export async function getAdminCoachingGenealogy(
       };
     }
 
-    const relationships = relationshipData;
-    let candidateRelationships: RelationshipRow[] = relationships;
-
-    // 코치를 선택하면 위 조회가 그 코치의 관계로 좁혀지므로,
-    // 다른 코치가 담당하는 코치이가 "미배정"으로 보이지 않도록 후보 계산용 관계는 따로 조회한다.
-    if (filters.coachProfileId) {
-      const { data: allRelationshipData, error: allRelationshipError } =
-        await loadRelationshipsForScopes({
-          client,
-          scopes: access.scopes,
-          status: filters.status,
-          coachProfileId: null,
-        });
-
-      if (allRelationshipError) {
-        console.error("[COACHING_GENEALOGY_CANDIDATE_RELATIONSHIP_QUERY_FAILED]", {
-          message: allRelationshipError,
-        });
-        return {
-          ok: false,
-          status: 500,
-          error: {
-            code: "GENEALOGY_QUERY_FAILED",
-            message: "코칭 계보 관계 데이터를 불러오지 못했습니다.",
-          },
-        };
-      }
-
-      candidateRelationships = allRelationshipData;
-    }
+    const selectedCoachProfileId = filters.coachProfileId;
+    const relationships = selectedCoachProfileId
+      ? relationshipData.filter(
+          (relationship) =>
+            relationship.coach_profile_id === selectedCoachProfileId,
+        )
+      : relationshipData;
+    const candidateRelationships: RelationshipRow[] = relationshipData;
+    perf?.mark("data.relationships_query", relationships.length);
 
     const assignData = await loadAssignData({
       accessScopes: access.scopes,
