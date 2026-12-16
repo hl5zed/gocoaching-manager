@@ -928,6 +928,19 @@ export async function saveMyMoksilgiPlan(
     .select("id")
     .single();
 
+  // 23505(중복): 다른 기기나 다시 누른 저장이 먼저 활성 기획안을 만든 경우다.
+  // 0070 고유 인덱스가 두 번째 기획안을 막은 것이므로, 새로 만들지 않고 새로고침 후 수정하도록 안내한다.
+  if (error?.code === "23505") {
+    return {
+      ok: false,
+      error: {
+        code: "SAVE_FAILED",
+        message:
+          "이미 만들어진 목실기가 있습니다. 화면을 새로고침한 뒤 내용을 확인하고 다시 저장해 주세요.",
+      },
+    };
+  }
+
   if (error || !createdPlan) {
     return { ok: false, error: { code: "SAVE_FAILED", message: "목실기를 저장할 수 없습니다." } };
   }
