@@ -5,7 +5,6 @@ import {
   type CoachMakerMoksilgiProgressFilters,
 } from "@/lib/api/coach-maker/moksilgi-progress";
 import { PageNavigationButtons } from "@/components/navigation/PageNavigationButtons";
-import { PrintPageButton } from "@/components/print/PrintPageButton";
 import {
   Button,
   ButtonLink,
@@ -22,7 +21,6 @@ import {
 import { I18nText } from "@/lib/i18n/I18nProvider";
 import {
   DEFAULT_TIMEZONE,
-  formatDateInTimezone,
   getCurrentYearInTimezone,
 } from "@/lib/timezone";
 import { MoksilgiProgressClientTable } from "./MoksilgiProgressClientTable";
@@ -77,6 +75,26 @@ function parseFilters(
       parseOptionalPositiveInteger(params.pageSize, MAX_PAGE_SIZE) ??
       DEFAULT_PAGE_SIZE,
   };
+}
+
+/** 인쇄 페이지 주소. 서버 조회 조건만 넘기고 페이지 번호는 넘기지 않는다(인쇄는 조건 전체). */
+function buildPrintHref(filters: CoachMakerMoksilgiProgressFilters) {
+  const query = new URLSearchParams({ year: String(filters.year) });
+  const textFilters: Array<[string, string | null | undefined]> = [
+    ["team", filters.teamName],
+    ["region", filters.regionName],
+    ["role", filters.roleLabel],
+    ["generation", filters.generationLabel],
+    ["search", filters.search],
+  ];
+
+  for (const [key, value] of textFilters) {
+    if (value) {
+      query.set(key, value);
+    }
+  }
+
+  return `/coach-maker/moksilgi-progress/print?${query.toString()}`;
 }
 
 function formatPercent(value: number | null | undefined) {
@@ -242,7 +260,6 @@ export default async function CoachMakerMoksilgiProgressPage({
   const filters = parseFilters(params);
   const initialMemberId = textParam(params.memberId);
   const result = await getCoachMakerMoksilgiProgress(filters);
-  const timezone = result.data?.timezone ?? DEFAULT_TIMEZONE;
   const topSummary = buildTopSummary(result);
   const statusCounts = topSummary.statusCounts;
   const careCounts = topSummary.careCounts;
@@ -254,20 +271,6 @@ export default async function CoachMakerMoksilgiProgressPage({
   return (
     <main className="print-root min-h-screen bg-[var(--trust-bg)] px-4 py-6 text-ink-strong sm:px-6 sm:py-10">
       <section className="mx-auto w-full max-w-7xl">
-        <div className="print-report-title print-only">
-          <h1>
-            <I18nText k="moksilgi.reportTitle" fallback="목실기 전체 진행 현황 보고서" />
-          </h1>
-          <p>
-            <I18nText k="moksilgi.reportYear" fallback="출력 연도" />: {filters.year}
-          </p>
-          <p>
-            <I18nText k="moksilgi.generatedAt" fallback="생성일" />: {formatDateInTimezone(new Date(), timezone)}
-          </p>
-          <p>
-            기준 시간대: {timezone}
-          </p>
-        </div>
         <Card>
           <CardHeader className="flex flex-col gap-5 lg:flex-row lg:items-start lg:justify-between">
             <div className="min-w-0">
@@ -287,10 +290,10 @@ export default async function CoachMakerMoksilgiProgressPage({
                 backLabel="코치메이커로"
                 className="justify-start sm:justify-end"
               />
-              <PrintPageButton
-                fileName={`moksilgi-team-progress-${filters.year}`}
-                label="출력"
-              />
+              {/* 인쇄용 전체 행은 무거우므로 일반 화면에 싣지 않고 인쇄 페이지에서 따로 조회한다. */}
+              <ButtonLink href={buildPrintHref(filters)} icon="print" variant="secondary">
+                출력
+              </ButtonLink>
             </div>
           </CardHeader>
         </Card>
@@ -360,8 +363,6 @@ export default async function CoachMakerMoksilgiProgressPage({
                 <MoksilgiProgressClientTable
                   initialMemberId={initialMemberId}
                   pagination={result.data.pagination}
-                  printRelationshipRows={result.data.printRelationshipRows}
-                  printRows={result.data.printRows}
                   relationshipRows={result.data.relationshipRows}
                   rows={result.data.rows}
                   year={result.data.year}

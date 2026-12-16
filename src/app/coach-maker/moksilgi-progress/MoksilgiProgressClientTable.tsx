@@ -1039,19 +1039,54 @@ function PaginationControls({
   );
 }
 
+/**
+ * 인쇄 전용 표. 인쇄 페이지(/coach-maker/moksilgi-progress/print)에서만 쓴다.
+ * 일반 목록 화면은 현재 페이지 행만 받으므로 전체 인쇄용 행을 싣지 않는다.
+ */
+export function MoksilgiProgressPrintTable({
+  printRelationshipRows,
+  printRows,
+  year,
+}: {
+  printRelationshipRows: CoachMakerMoksilgiRelationshipProgressRow[];
+  printRows: CoachMakerMoksilgiProgressRow[];
+  year: number;
+}) {
+  const coachNameByCoacheeId = useMemo(() => {
+    const map = new Map<string, string>();
+
+    for (const relationship of printRelationshipRows) {
+      map.set(
+        relationship.coachee_profile_id,
+        personName({
+          displayName: relationship.coach_display_name,
+          email: relationship.coach_email,
+          fullName: relationship.coach_full_name,
+        }),
+      );
+    }
+
+    return map;
+  }, [printRelationshipRows]);
+
+  return (
+    <ProgressRowsTable
+      coachNameByCoacheeId={coachNameByCoacheeId}
+      rows={printRows}
+      year={year}
+    />
+  );
+}
+
 export function MoksilgiProgressClientTable({
   initialMemberId,
   pagination,
-  printRelationshipRows,
-  printRows,
   relationshipRows,
   rows,
   year,
 }: {
   initialMemberId: string | null;
   pagination: CoachMakerMoksilgiProgressPagination;
-  printRelationshipRows: CoachMakerMoksilgiRelationshipProgressRow[];
-  printRows: CoachMakerMoksilgiProgressRow[];
   relationshipRows: CoachMakerMoksilgiRelationshipProgressRow[];
   rows: CoachMakerMoksilgiProgressRow[];
   year: number;
@@ -1089,23 +1124,6 @@ export function MoksilgiProgressClientTable({
 
     return map;
   }, [relationshipRows]);
-
-  const printCoachNameByCoacheeId = useMemo(() => {
-    const map = new Map<string, string>();
-
-    for (const relationship of printRelationshipRows) {
-      map.set(
-        relationship.coachee_profile_id,
-        personName({
-          displayName: relationship.coach_display_name,
-          email: relationship.coach_email,
-          fullName: relationship.coach_full_name,
-        }),
-      );
-    }
-
-    return map;
-  }, [printRelationshipRows]);
 
   const coachIdByCoacheeId = useMemo(() => {
     const map = new Map<string, string>();
@@ -1275,14 +1293,6 @@ export function MoksilgiProgressClientTable({
 
   return (
     <section className="print-section mt-8 space-y-5">
-      <div className="print-only">
-        <ProgressRowsTable
-          coachNameByCoacheeId={printCoachNameByCoacheeId}
-          rows={printRows}
-          year={year}
-        />
-      </div>
-
       <div className="print-hidden space-y-5">
         <CareNeededTable
           onCreateNote={setNoteTargetRow}
