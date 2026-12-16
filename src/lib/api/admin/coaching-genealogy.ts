@@ -2049,7 +2049,7 @@ export async function assignCoachingGenealogy(
           "id, coach_profile_id, coachee_profile_id, status, scope_type, scope_id, created_at, updated_at",
         )
         .in("coachee_profile_id", coacheeProfileIds)
-        .eq("status", "active")
+        .in("status", ["active", "paused"])
         .is("deleted_at", null);
 
     if (existingRelationshipError) {
@@ -2110,6 +2110,16 @@ export async function assignCoachingGenealogy(
         })
         .select("id")
         .single();
+
+      // 다른 관리자가 같은 코치이를 동시에 배정해 0068 고유 인덱스에 걸린 경우:
+      // 조회 시점 이후에 담당 코치가 생긴 것이므로 오류가 아니라 건너뜀으로 처리한다(세대도 바꾸지 않음).
+      if (insertError?.code === "23505") {
+        skipped.push({
+          coacheeProfileId,
+          message: "이미 다른 담당 코치가 있습니다.",
+        });
+        continue;
+      }
 
       if (insertError || !inserted) {
         console.error("[COACHING_GENEALOGY_ASSIGN_CREATE_FAILED]", {
