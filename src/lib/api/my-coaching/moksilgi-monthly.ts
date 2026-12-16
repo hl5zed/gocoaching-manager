@@ -754,3 +754,173 @@ export async function saveMyMoksilgiMonthlyRecord(
 
   return recalculateSummaryWithContext(context, ownedPlan.id, areas, details, year, month);
 }
+
+type DailyCheckRecordRow = Pick<
+  Tables<"moksilgi_monthly_records">,
+  "id" | "target_value" | "daily_checks_json" | "updated_at"
+>;
+
+const DAILY_CHECK_MAX_ATTEMPTS = 3;
+const UNIQUE_VIOLATION_CODE = "23505";
+
+function readDailyChecks(value: Json | null, year: number, month: number) {
+  const checks: Record<string, boolean> = {};
+  const source =
+    value !== null && typeof value === "object" && !Array.isArray(value)
+      ? value
+      : {};
+  for (let day = 1; day <= daysInMonth(year, month); day += 1) {
+    checks[String(day)] = source[String(day)] === true;
+  }
+  return checks;
+}
+
+/**
+ * 홈 화면 "오늘 할 일" 체크 전용 저장.
+ * 지정한 날짜 하나의 체크 상태만 바꾸고 코멘트·월 목표량·다른 날짜 체크는 그대로 둔다.
+ * 다른 기기에서 동시에 저장해도 덮어쓰지 않도록, 읽은 시점의 updated_at과 같을 때만
+ * 수정하고 다르면 최신 기록을 다시 읽어 재시도한다.
+ */
+export async function toggleMyMoksilgiDailyCheck(
+  formData: FormData,
+): Promise<SaveMyMoksilgiMonthlyRecordResult> {
+  const year = safeInt(formData.get("year"), new Date().getFullYear());
+  const month = safeInt(formData.get("month"), new Date().getMonth() + 1);
+  const validation = validateYearMonth(year, month);
+  if (validation) return { ok: false, error: validation };
+
+  const day = safeInt(formData.get("day"), 0);
+  if (day < 1 || day > daysInMonth(year, month)) {
+    return { ok: false, error: { code: "VALIDATION_FAILED", message: "날짜가 올바르지 않습니다." } };
+  }
+  const checked = formData.get("checked") === "on";
+
+  const detailGoalId =
+    typeof formData.get("detail_goal_id") === "string"
+      ? String(formData.get("detail_goal_id"))
+      : "";
+  if (detailGoalId.length === 0) {
+    return { ok: false, error: { code: "NOT_FOUND", message: "목실기 정보를 찾을 수 없습니다." } };
+  }
+
+  const verifiedProfileId = await getVerifiedProfileId();
+  const context = await getMoksilgiContext(
+    verifiedProfileId ? { profileId: verifiedProfileId } : undefined,
+  );
+  if (!context.ok) return { ok: false, error: context.error };
+
+  const [planResult, detailResult] = await Promise.all([
+    getOwnedPlan(context.serviceClient, context.profileId),
+    context.serviceClient
+      .from("moksilgi_detail_goals")
+      .select("id, plan_id, area_id, measurement_type, monthly_target, unit")
+      .eq("id", detailGoalId)
+      .is("deleted_at", null)
+      .maybeSingle(),
+  ]);
+
+  const ownedPlan = planResult.data as PlanRow | null;
+  const detail = detailResult.data as SaveDetailGoal | null;
+  if (!ownedPlan || !detail) {
+    return { ok: false, error: { code: "NOT_FOUND", message: "목실기 정보를 찾을 수 없습니다." } };
+  }
+  // 보안: 세부 목표가 사용자의 plan에 속하는지 확인
+  if (detail.plan_id !== ownedPlan.id) {
+    return { ok: false, error: { code: "NOT_FOUND", message: "세부 목표를 찾을 수 없습니다." } };
+  }
+  if (detail.measurement_type !== "daily_check") {
+    return { ok: false, error: { code: "VALIDATION_FAILED", message: "매일 체크하는 목표가 아닙니다." } };
+  }
+
+  let saved = false;
+  for (let attempt = 0; attempt < DAILY_CHECK_MAX_ATTEMPTS && !saved; attempt += 1) {
+    const { data: existingData, error: existingError } = await recordTable(context.serviceClient)
+      .select("id, target_value, daily_checks_json, updated_at")
+      .eq("detail_goal_id", detail.id)
+      .eq("profile_id", context.profileId)
+      .eq("year", year)
+      .eq("month", month)
+      .is("deleted_at", null)
+      .maybeSingle();
+    if (existingError) {
+      return { ok: false, error: { code: "MOKSILGI_QUERY_FAILED", message: "월별 기록을 불러올 수 없습니다." } };
+    }
+    const existing = existingData as DailyCheckRecordRow | null;
+
+    const dailyChecks = readDailyChecks(existing?.daily_checks_json ?? null, year, month);
+    dailyChecks[String(day)] = checked;
+    const actualValue = countTrue(dailyChecks);
+    // 저장된 이 달 목표량을 우선 사용하고, 없을 때만 세부 목표 기본값을 쓴다(전체 저장과 같은 기준).
+    const targetValue =
+      existing?.target_value || detail.monthly_target || daysInMonth(year, month);
+    const now = new Date().toISOString();
+    const changes = {
+      actual_value: actualValue,
+      achievement_rate: calculateAchievementRate(actualValue, targetValue),
+      daily_checks_json: dailyChecks as unknown as NonNullable<Json>,
+      updated_at: now,
+    };
+
+    if (existing) {
+      const { data: updated, error: updateError } = await recordTable(context.serviceClient)
+        .update({ ...changes, target_value: targetValue })
+        .eq("id", existing.id)
+        .eq("profile_id", context.profileId)
+        .eq("updated_at", existing.updated_at)
+        .is("deleted_at", null)
+        .select("id");
+      if (updateError) {
+        return { ok: false, error: { code: "SAVE_FAILED", message: "오늘 할 일 체크를 저장할 수 없습니다." } };
+      }
+      // 0건이면 그 사이 다른 곳에서 바뀐 것이므로 다시 읽어 재시도한다.
+      saved = (updated ?? []).length > 0;
+    } else {
+      const { error: insertError } = await recordTable(context.serviceClient)
+        .insert({
+          ...changes,
+          target_value: targetValue,
+          weekly_counts_json: {} as NonNullable<Json>,
+          comment: null,
+          plan_id: ownedPlan.id,
+          area_id: detail.area_id,
+          detail_goal_id: detail.id,
+          profile_id: context.profileId,
+          year,
+          month,
+          created_at: now,
+          deleted_at: null,
+        } as InsertDto<"moksilgi_monthly_records">)
+        .select("id")
+        .single();
+      if (insertError && insertError.code !== UNIQUE_VIOLATION_CODE) {
+        return { ok: false, error: { code: "SAVE_FAILED", message: "오늘 할 일 체크를 저장할 수 없습니다." } };
+      }
+      // 고유 인덱스 충돌이면 다른 곳에서 먼저 만든 것이므로 다시 읽어 수정으로 재시도한다.
+      saved = !insertError;
+    }
+  }
+
+  if (!saved) {
+    return {
+      ok: false,
+      error: { code: "SAVE_FAILED", message: "다른 곳에서 동시에 수정 중입니다. 잠시 후 다시 시도해 주세요." },
+    };
+  }
+
+  const { areasResult, detailsResult } = await getSummaryStructure(
+    context.serviceClient,
+    ownedPlan.id,
+  );
+  if (areasResult.error || detailsResult.error) {
+    return { ok: false, error: { code: "MOKSILGI_QUERY_FAILED", message: "목실기 목표를 불러올 수 없습니다." } };
+  }
+
+  return recalculateSummaryWithContext(
+    context,
+    ownedPlan.id,
+    (areasResult.data ?? []) as SummaryStructureArea[],
+    (detailsResult.data ?? []) as SummaryStructureDetail[],
+    year,
+    month,
+  );
+}

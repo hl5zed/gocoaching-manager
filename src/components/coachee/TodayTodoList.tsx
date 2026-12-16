@@ -33,8 +33,8 @@ type TodoActionProp = (formData: FormData) => void | Promise<void>;
 
 /**
  * 오늘 실행 To-do 인라인 체크.
- * 저장은 상위에서 내려준 서버 액션(기존 월별 저장 로직 재사용)을 그대로 호출한다.
- * 단일 토글이 다른 날짜를 지우지 않도록, 이미 체크된 다른 날짜를 hidden 필드로 함께 제출한다.
+ * 저장은 상위에서 내려준 서버 액션(일일 체크 전용 부분 저장)을 호출한다.
+ * 오늘 날짜(day)와 체크 여부(checked)만 보내며, 다른 날짜·코멘트·목표량은 서버가 그대로 둔다.
  */
 export function TodayTodoList({
   todos,
@@ -121,9 +121,7 @@ function TodoCheckItem({
       <input name="detail_goal_id" type="hidden" value={todo.detailGoalId} />
       <input name="year" type="hidden" value={year} />
       <input name="month" type="hidden" value={month} />
-      {todo.otherCheckedDays.map((day) => (
-        <input key={day} name={`day_${day}`} type="hidden" value="on" />
-      ))}
+      <input name="day" type="hidden" value={today} />
       <label
         className={`flex min-h-[52px] cursor-pointer items-center gap-3 rounded-control border px-3 py-2 transition-colors ${
           todo.checkedToday
@@ -135,7 +133,7 @@ function TodoCheckItem({
           aria-label={todo.title}
           className="peer sr-only"
           defaultChecked={todo.checkedToday}
-          name={`day_${today}`}
+          name="checked"
           onChange={() => formRef.current?.requestSubmit()}
           type="checkbox"
         />

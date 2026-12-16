@@ -20,7 +20,7 @@ import {
 } from "@/lib/timezone";
 import type { Json, Tables } from "@/types/database";
 import { revalidatePath } from "next/cache";
-import { saveMyMoksilgiMonthlyRecord } from "@/lib/api/my-coaching/moksilgi-monthly";
+import { toggleMyMoksilgiDailyCheck } from "@/lib/api/my-coaching/moksilgi-monthly";
 import { TodayTodoList, type TodayTodo } from "@/components/coachee/TodayTodoList";
 import { WeeklyCheckStrip } from "@/components/coachee/WeeklyCheckStrip";
 
@@ -224,8 +224,11 @@ function calculateCurrentAchievementRate({
 async function toggleTodayCheckAction(formData: FormData) {
   "use server";
 
-  await saveMyMoksilgiMonthlyRecord(formData);
+  const result = await toggleMyMoksilgiDailyCheck(formData);
   revalidatePath("/my-coaching");
+  if (!result.ok) {
+    throw new Error(result.error.message);
+  }
 }
 
 export default async function MyCoachingPage() {
