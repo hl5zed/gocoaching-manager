@@ -86,6 +86,7 @@ async function saveReviewAction(formData: FormData) {
   const planId = String(formData.get("plan_id") ?? "");
   const reviewStatusRaw = String(formData.get("review_status") ?? "");
   const feedbackContent = String(formData.get("feedback_content") ?? "");
+  const expectedVersionNumber = Number(formData.get("expected_version_number") ?? "");
 
   const reviewStatus = VALID_REVIEW_STATUSES.has(
     reviewStatusRaw as MoksilgiReviewStatus,
@@ -97,10 +98,15 @@ async function saveReviewAction(formData: FormData) {
     plan_id: planId,
     review_status: reviewStatus,
     feedback_content: feedbackContent,
+    expected_version_number: expectedVersionNumber,
   });
 
   if (!result.ok) {
-    redirect(`/coach/moksilgi/${planId}?error=review`);
+    redirect(
+      `/coach/moksilgi/${planId}?error=${
+        result.code === "VERSION_CHANGED" ? "review_version_changed" : "review"
+      }`,
+    );
   }
 
   redirect(`/coach/moksilgi/${planId}?saved=review`);
@@ -846,6 +852,12 @@ export default async function CoachMoksilgiDetailPage({
                   피드백 저장에 실패했습니다. 잠시 후 다시 시도해 주세요.
                 </div>
               ) : null}
+              {errorMsg === "review_version_changed" ? (
+                <div className="rounded-control border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+                  코치이가 목실기를 수정했습니다. 피드백은 저장되지 않았습니다. 화면에 보이는 최신
+                  내용을 확인한 뒤 다시 검토해 주세요.
+                </div>
+              ) : null}
 
               {/* 3. 피드백 이력 */}
               {reviewStatusResult.ok && reviewStatusResult.data.reviews.length > 0 ? (
@@ -889,6 +901,11 @@ export default async function CoachMoksilgiDetailPage({
                   <h3 className="text-sm font-medium text-ink-muted">새 피드백 작성</h3>
                   <form action={saveReviewAction} className="space-y-4">
                     <input name="plan_id" type="hidden" value={planId} />
+                    <input
+                      name="expected_version_number"
+                      type="hidden"
+                      value={reviewStatusResult.data.plan_version_number}
+                    />
                     <div>
                       <label className="block text-sm font-medium text-ink-muted" htmlFor="coach-feedback">
                         피드백 내용

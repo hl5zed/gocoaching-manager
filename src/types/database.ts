@@ -2157,6 +2157,20 @@ export type Database = {
           updated_at: string;
         }[];
       };
+      save_coach_moksilgi_review: {
+        Args: {
+          p_plan_id: string;
+          p_coach_profile_id: string;
+          p_expected_version_number: number;
+          p_review_status: string;
+          p_feedback_content: string;
+        };
+        Returns: {
+          review_id: string;
+          version_id: string | null;
+          plan_version_type: string;
+        }[];
+      };
       save_my_moksilgi_monthly_area_records: {
         Args: {
           p_plan_id: string;

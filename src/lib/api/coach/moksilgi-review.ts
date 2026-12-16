@@ -6,7 +6,6 @@ import { createSupabaseServiceClient } from "@/lib/supabase/service";
 import type {
   MoksilgiReviewStatus,
   MoksilgiVersionType,
-  UpdateDto,
 } from "@/types/database";
 
 // ------------------------------------------------------------------
@@ -28,6 +27,7 @@ export type CoachMoksilgiPlanStatusResult =
       data: {
         plan_id: string;
         plan_version_type: MoksilgiVersionType;
+        plan_version_number: number;
         reviews: CoachPlanReview[];
       };
     }
@@ -37,11 +37,15 @@ export type CreateCoachReviewInput = {
   plan_id: string;
   review_status: MoksilgiReviewStatus;
   feedback_content: string;
+  /** 코치가 화면을 연 시점의 기획안 버전 번호. 다르면 저장하지 않는다. */
+  expected_version_number: number;
 };
+
+export type CreateCoachReviewErrorCode = "VERSION_CHANGED" | "FAILED";
 
 export type CreateCoachReviewResult =
   | { ok: true }
-  | { ok: false; error: string };
+  | { ok: false; error: string; code: CreateCoachReviewErrorCode };
 
 export const REVIEW_STATUS_LABELS: Record<MoksilgiReviewStatus, string> = {
   reviewing: "검토 중",
@@ -66,6 +70,7 @@ type PlanStatusRow = {
   id: string;
   profile_id: string;
   version_type: string;
+  version_number: number;
 };
 
 type ServiceClient = NonNullable<
@@ -121,7 +126,7 @@ async function verifyCoachAccessToPlan(
 > {
   const { data: planRaw, error: planError } = await serviceClient
     .from("moksilgi_plans")
-    .select("id, profile_id, version_type")
+    .select("id, profile_id, version_type, version_number")
     .eq("id", planId)
     .eq("status", "active")
     .is("deleted_at", null)
@@ -199,6 +204,7 @@ export async function getCoachMoksilgiPlanStatus(
     data: {
       plan_id: accessResult.plan.id,
       plan_version_type: accessResult.plan.version_type as MoksilgiVersionType,
+      plan_version_number: accessResult.plan.version_number,
       reviews: (reviewsRaw ?? []) as CoachPlanReview[],
     },
   };
@@ -207,33 +213,41 @@ export async function getCoachMoksilgiPlanStatus(
 // ------------------------------------------------------------------
 // 코치: 피드백 작성 + plan 상태 업데이트
 // ------------------------------------------------------------------
+// 피드백 저장과 기획안 상태 변경은 DB 함수 save_coach_moksilgi_review(0065)가
+// 한 트랜잭션으로 처리한다. 하나라도 실패하면 둘 다 저장되지 않는다.
+// 상태 결정 규칙(검토 상태 → 기획안 상태)도 그 함수에 있다:
+//   changes_requested → review_requested
+//   confirmed / approved → approved
+//   reviewing → 이미 approved면 유지, 아니면 submitted
+// 코치가 화면을 연 뒤 코치이가 기획안을 수정했으면(version_number 다름) 저장하지 않는다.
 
-function planVersionTypeFromReview(
-  reviewStatus: MoksilgiReviewStatus,
-  currentVersionType: MoksilgiVersionType,
-): MoksilgiVersionType {
-  if (reviewStatus === "changes_requested") return "review_requested";
-  if (reviewStatus === "confirmed" || reviewStatus === "approved") return "approved";
-  // "reviewing" 상태: 이미 approved인 플랜은 그대로 유지
-  if (currentVersionType === "approved") return "approved";
-  return "submitted";
-}
+const VERSION_CHANGED_MESSAGE =
+  "코치이가 목실기를 수정했습니다. 최신 내용을 확인한 뒤 다시 검토해 주세요.";
 
 export async function createCoachReview(
   input: CreateCoachReviewInput,
 ): Promise<CreateCoachReviewResult> {
-  if (!input.plan_id || !input.review_status) {
-    return { ok: false, error: "필수 정보가 없습니다." };
+  if (
+    !input.plan_id ||
+    !input.review_status ||
+    !Number.isInteger(input.expected_version_number) ||
+    input.expected_version_number < 1
+  ) {
+    return { ok: false, error: "필수 정보가 없습니다.", code: "FAILED" };
   }
 
   const profileResult = await resolveCoachProfileId();
   if (!profileResult.ok) {
-    return { ok: false, error: profileResult.error };
+    return { ok: false, error: profileResult.error, code: "FAILED" };
   }
 
   const { client: serviceClient } = createSupabaseServiceClient();
   if (!serviceClient) {
-    return { ok: false, error: "서비스 클라이언트를 초기화할 수 없습니다." };
+    return {
+      ok: false,
+      error: "서비스 클라이언트를 초기화할 수 없습니다.",
+      code: "FAILED",
+    };
   }
 
   const accessResult = await verifyCoachAccessToPlan(
@@ -242,51 +256,32 @@ export async function createCoachReview(
     input.plan_id,
   );
   if (!accessResult.ok) {
-    return { ok: false, error: accessResult.error };
+    return { ok: false, error: accessResult.error, code: "FAILED" };
   }
 
-  const now = new Date().toISOString();
-  const feedbackContent = input.feedback_content.trim() || null;
+  if (accessResult.plan.version_number !== input.expected_version_number) {
+    return { ok: false, error: VERSION_CHANGED_MESSAGE, code: "VERSION_CHANGED" };
+  }
 
-  // 피드백 저장
-  const { error: insertError } = await serviceClient.from("moksilgi_plan_reviews").insert({
-    plan_id: input.plan_id,
-    version_id: null,
-    coach_profile_id: profileResult.coachProfileId,
-    review_status: input.review_status,
-    feedback_content: feedbackContent,
-    created_at: now,
-    updated_at: now,
+  const { data, error } = await serviceClient.rpc("save_coach_moksilgi_review", {
+    p_plan_id: input.plan_id,
+    p_coach_profile_id: profileResult.coachProfileId,
+    p_expected_version_number: input.expected_version_number,
+    p_review_status: input.review_status,
+    p_feedback_content: input.feedback_content,
   });
 
-  if (insertError) {
-    console.error("[COACH_REVIEW_INSERT_FAILED]", toSafeDbErrorLog(insertError));
-    return { ok: false, error: "피드백을 저장할 수 없습니다." };
+  if (error) {
+    if (error.message?.includes("MOKSILGI_REVIEW_VERSION_CHANGED")) {
+      return { ok: false, error: VERSION_CHANGED_MESSAGE, code: "VERSION_CHANGED" };
+    }
+    console.error("[COACH_REVIEW_SAVE_FAILED]", toSafeDbErrorLog(error));
+    return { ok: false, error: "피드백을 저장할 수 없습니다.", code: "FAILED" };
   }
 
-  // plan version_type 업데이트
-  const newVersionType = planVersionTypeFromReview(
-    input.review_status,
-    accessResult.plan.version_type as MoksilgiVersionType,
-  );
-  const planUpdateValues: UpdateDto<"moksilgi_plans"> = {
-    version_type: newVersionType,
-    updated_at: now,
-  };
-  if (newVersionType === "approved") {
-    planUpdateValues.approved_at = now;
-    planUpdateValues.approved_by_profile_id = profileResult.coachProfileId;
-  }
-
-  const { error: updateError } = await serviceClient
-    .from("moksilgi_plans")
-    .update(planUpdateValues)
-    .eq("id", input.plan_id)
-    .is("deleted_at", null);
-
-  if (updateError) {
-    console.error("[COACH_REVIEW_PLAN_UPDATE_FAILED]", toSafeDbErrorLog(updateError));
-    // 피드백은 저장됐으므로 ok 반환 (plan 상태 업데이트 실패는 무시)
+  if (!data || data.length !== 1) {
+    console.error("[COACH_REVIEW_SAVE_EMPTY_RESULT]");
+    return { ok: false, error: "피드백을 저장할 수 없습니다.", code: "FAILED" };
   }
 
   return { ok: true };
