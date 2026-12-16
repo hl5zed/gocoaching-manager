@@ -10,6 +10,7 @@ import { getActiveGlobalGenerationOptions } from "@/lib/api/admin/generations";
 import { resolveAdminProfileScope, type AdminProfileScopeFilter } from "@/lib/auth/admin-scope";
 import { requireAdminProfile } from "@/lib/auth/require-admin-profile";
 import { createApiPerformanceLogger } from "@/lib/performance";
+import { BoundedTtlCache } from "@/lib/cache/bounded-ttl-cache";
 
 
 const NO_STORE_HEADERS = {
@@ -39,12 +40,11 @@ type AdminUsersOptionsPayload = {
   };
 };
 
-type AdminUsersOptionsCacheEntry = {
-  expiresAt: number;
-  value: AdminUsersOptionsPayload;
-};
-
-const optionsCache = new Map<string, AdminUsersOptionsCacheEntry>();
+const OPTIONS_CACHE_MAX_ENTRIES = 200;
+const optionsCache = new BoundedTtlCache<AdminUsersOptionsPayload>({
+  maxEntries: OPTIONS_CACHE_MAX_ENTRIES,
+  ttlMs: OPTIONS_CACHE_TTL_MS,
+});
 
 function markOptionsResult<T>(
   promise: Promise<T>,
@@ -291,12 +291,12 @@ export async function GET() {
 
   const cachedOptions = optionsCache.get(cacheKey);
 
-  if (cachedOptions && cachedOptions.expiresAt > Date.now()) {
-    const resultCount = countOptionsPayload(cachedOptions.value);
+  if (cachedOptions) {
+    const resultCount = countOptionsPayload(cachedOptions);
     perf.mark("options.cache_hit", resultCount);
     perf.mark("options.complete", resultCount);
 
-    return NextResponse.json(cachedOptions.value, {
+    return NextResponse.json(cachedOptions, {
       headers: NO_STORE_HEADERS,
     });
   }
@@ -359,10 +359,7 @@ export async function GET() {
 
   if (!hasOptionErrors(payload)) {
     // 국가/지역/기관/교회/그룹/세대 변경 직후 최대 3분 반영 지연 가능.
-    optionsCache.set(cacheKey, {
-      expiresAt: Date.now() + OPTIONS_CACHE_TTL_MS,
-      value: payload,
-    });
+    optionsCache.set(cacheKey, payload);
   }
 
   return NextResponse.json(payload, { headers: NO_STORE_HEADERS });

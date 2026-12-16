@@ -1,4 +1,5 @@
 import { unstable_cache } from "next/cache";
+import { BoundedTtlCache } from "@/lib/cache/bounded-ttl-cache";
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { createApiPerformanceLogger } from "@/lib/performance";
@@ -215,21 +216,20 @@ function normalizeLookupIds(ids: string[]) {
 }
 
 const LOOKUP_CACHE_TTL_MS = 60 * 1000;
+const LOOKUP_CACHE_MAX_ENTRIES = 200;
 
 type LookupNameTable = "organizations" | "churches" | "groups" | "regions";
 
-type LookupNameCacheEntry = {
-  expiresAt: number;
-  value: Map<string, string>;
-};
-
-type CountryLookupCacheEntry = {
-  expiresAt: number;
-  value: Map<string, { code: string | null; name: string }>;
-};
-
-const lookupNameCache = new Map<string, LookupNameCacheEntry>();
-const countryLookupCache = new Map<string, CountryLookupCacheEntry>();
+const lookupNameCache = new BoundedTtlCache<Map<string, string>>({
+  maxEntries: LOOKUP_CACHE_MAX_ENTRIES,
+  ttlMs: LOOKUP_CACHE_TTL_MS,
+});
+const countryLookupCache = new BoundedTtlCache<
+  Map<string, { code: string | null; name: string }>
+>({
+  maxEntries: LOOKUP_CACHE_MAX_ENTRIES,
+  ttlMs: LOOKUP_CACHE_TTL_MS,
+});
 
 function createLookupCacheKey(kind: string, ids: string[]) {
   return `${kind}:${ids.join(",")}`;
@@ -301,8 +301,8 @@ async function loadLookupNames(
   const cacheKey = createLookupCacheKey(table, lookupIds);
   const cached = lookupNameCache.get(cacheKey);
 
-  if (cached && cached.expiresAt > Date.now()) {
-    return cloneNameMap(cached.value);
+  if (cached) {
+    return cloneNameMap(cached);
   }
 
   let query = client.from(table).select("id, name").in("id", lookupIds);
@@ -323,10 +323,7 @@ async function loadLookupNames(
   }
 
   // 소속/lookup 정보 변경 후 최대 3분 반영 지연 가능.
-  lookupNameCache.set(cacheKey, {
-    expiresAt: Date.now() + LOOKUP_CACHE_TTL_MS,
-    value: cloneNameMap(nameMap),
-  });
+  lookupNameCache.set(cacheKey, cloneNameMap(nameMap));
 
   return nameMap;
 }
@@ -567,8 +564,8 @@ async function loadCountryLookups(
   const cacheKey = createLookupCacheKey("countries", lookupIds);
   const cached = countryLookupCache.get(cacheKey);
 
-  if (cached && cached.expiresAt > Date.now()) {
-    return cloneCountryMap(cached.value);
+  if (cached) {
+    return cloneCountryMap(cached);
   }
 
   const { data, error } = await client
@@ -589,10 +586,7 @@ async function loadCountryLookups(
   }
 
   // 소속/lookup 정보 변경 후 최대 3분 반영 지연 가능.
-  countryLookupCache.set(cacheKey, {
-    expiresAt: Date.now() + LOOKUP_CACHE_TTL_MS,
-    value: cloneCountryMap(countryMap),
-  });
+  countryLookupCache.set(cacheKey, cloneCountryMap(countryMap));
 
   return countryMap;
 }

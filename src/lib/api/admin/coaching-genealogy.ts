@@ -1,4 +1,5 @@
 import { getSession } from "@/lib/auth/getSession";
+import { BoundedTtlCache } from "@/lib/cache/bounded-ttl-cache";
 import { getVerifiedProfileId } from "@/lib/auth/verified-identity";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { fetchAllPages } from "@/lib/supabase/fetch-in-chunks";
@@ -1482,13 +1483,11 @@ let assignLookupCache:
       expiresAt: number;
     }
   | null = null;
-const affiliationLookupCache = new Map<
-  string,
-  {
-    data: AffiliationLookupData;
-    expiresAt: number;
-  }
->();
+const AFFILIATION_LOOKUP_CACHE_MAX_ENTRIES = 200;
+const affiliationLookupCache = new BoundedTtlCache<AffiliationLookupData>({
+  maxEntries: AFFILIATION_LOOKUP_CACHE_MAX_ENTRIES,
+  ttlMs: AFFILIATION_LOOKUP_CACHE_TTL_MS,
+});
 
 function buildAffiliationLookupCacheKey({
   churchIds,
@@ -1530,7 +1529,6 @@ async function loadAffiliationLookupData({
     region?: string;
   };
 }> {
-  const now = Date.now();
   const cacheKey = buildAffiliationLookupCacheKey({
     churchIds,
     countryIds,
@@ -1539,8 +1537,8 @@ async function loadAffiliationLookupData({
   });
   const cached = affiliationLookupCache.get(cacheKey);
 
-  if (cached && cached.expiresAt > now) {
-    return { data: cached.data, errors: {} };
+  if (cached) {
+    return { data: cached, errors: {} };
   }
 
   const [countryResult, regionResult, organizationResult, churchResult] =
@@ -1582,10 +1580,7 @@ async function loadAffiliationLookupData({
   };
 
   // 소속 정보 변경 후 최대 3분 반영 지연 가능.
-  affiliationLookupCache.set(cacheKey, {
-    data,
-    expiresAt: now + AFFILIATION_LOOKUP_CACHE_TTL_MS,
-  });
+  affiliationLookupCache.set(cacheKey, data);
 
   return { data, errors: {} };
 }

@@ -5,6 +5,7 @@ import { getSession } from "@/lib/auth/getSession";
 import { getRolesWithHeaderFallback } from "@/lib/auth/get-user-roles";
 import { getVerifiedProfileId } from "@/lib/auth/verified-identity";
 import { hasRole } from "@/lib/auth/has-role";
+import { BoundedTtlCache } from "@/lib/cache/bounded-ttl-cache";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
 import type { SupabaseClient } from "@supabase/supabase-js";
@@ -83,12 +84,11 @@ const MUTATION_KEYS = [
   "title",
 ] as const;
 
-type ActiveAnnouncementCacheEntry = {
-  announcements: SystemAnnouncement[];
-  expiresAt: number;
-};
-
-const activeAnnouncementsCache = new Map<string, ActiveAnnouncementCacheEntry>();
+const ACTIVE_ANNOUNCEMENTS_CACHE_MAX_ENTRIES = 200;
+const activeAnnouncementsCache = new BoundedTtlCache<SystemAnnouncement[]>({
+  maxEntries: ACTIVE_ANNOUNCEMENTS_CACHE_MAX_ENTRIES,
+  ttlMs: ACTIVE_ANNOUNCEMENTS_CACHE_TTL_MS,
+});
 const activeAnnouncementsInflight = new Map<string, Promise<SystemAnnouncement[]>>();
 
 /** roles 인자가 주어지면(빈 배열 포함) auth/session/profile/roles 조회 경로를 타지 않는다. */
@@ -614,8 +614,8 @@ export async function getActiveAnnouncementsForCurrentUser({
   const audiences = resolveAnnouncementAudiences(roles);
   const cached = activeAnnouncementsCache.get(cacheKey);
 
-  if (cached && cached.expiresAt > Date.now()) {
-    return cached.announcements;
+  if (cached) {
+    return cached;
   }
 
   let inflight = activeAnnouncementsInflight.get(cacheKey);
@@ -648,10 +648,7 @@ export async function getActiveAnnouncementsForCurrentUser({
         mapActiveAnnouncement,
       );
 
-      activeAnnouncementsCache.set(cacheKey, {
-        announcements,
-        expiresAt: Date.now() + ACTIVE_ANNOUNCEMENTS_CACHE_TTL_MS,
-      });
+      activeAnnouncementsCache.set(cacheKey, announcements);
 
       return announcements;
     })().finally(() => {
