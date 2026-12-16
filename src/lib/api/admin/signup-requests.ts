@@ -305,6 +305,264 @@ async function checkApprovalOutcome(
   return "processed_by_other";
 }
 
+// ---------------------------------------------------------------------------
+// 승인 처리 기록(0075 signup_approval_attempts)
+// 인증 계정을 만들기 전에 기록하고, 끝나면 completed/cleaned로 바꾼다.
+// 끊긴 승인(creating으로 남은 기록)은 recoverStaleSignupApprovalAttempts가 정리한다.
+// ---------------------------------------------------------------------------
+
+type SignupApprovalAttemptStatus = "creating" | "completed" | "cleaned";
+
+type SignupApprovalAttemptRow = {
+  id: string;
+  signup_request_id: string;
+  claimed_at: string;
+  auth_user_id: string;
+  profile_id: string;
+  cleanup_attempts: number;
+};
+
+// 선점 만료(5분)보다 넉넉하게 기다린 뒤 정리한다.
+const APPROVAL_ATTEMPT_STALE_MS = 10 * 60 * 1000;
+// 목록을 열 때마다 정리하므로 한 번에 처리하는 건수를 작게 둔다.
+const APPROVAL_ATTEMPT_RECOVERY_BATCH = 5;
+
+function createSignupApprovalAttemptsTable(client: SupabaseClient<Database>) {
+  return (client as unknown as SupabaseClient).from("signup_approval_attempts") as unknown as {
+    insert: (values: {
+      signup_request_id: string;
+      claimed_at: string;
+      admin_profile_id: string;
+      auth_user_id: string;
+      profile_id: string;
+    }) => Promise<{ error: PostgrestErrorLike | null }>;
+    update: (values: {
+      status?: SignupApprovalAttemptStatus;
+      cleanup_attempts?: number;
+      last_error?: string | null;
+      updated_at: string;
+    }) => {
+      eq: (
+        column: "auth_user_id" | "status",
+        value: string,
+      ) => {
+        eq: (
+          column: "auth_user_id" | "status",
+          value: string,
+        ) => Promise<{ error: PostgrestErrorLike | null }>;
+      };
+    };
+    select: (columns: string) => {
+      eq: (
+        column: "status",
+        value: SignupApprovalAttemptStatus,
+      ) => {
+        lt: (
+          column: "created_at",
+          value: string,
+        ) => {
+          order: (
+            column: "created_at",
+            options: { ascending: boolean },
+          ) => {
+            limit: (count: number) => Promise<{
+              data: SignupApprovalAttemptRow[] | null;
+              error: PostgrestErrorLike | null;
+            }>;
+          };
+        };
+      };
+    };
+  };
+}
+
+// 처리 중(creating)인 기록만 바꾼다. 실패해도 승인 결과에는 영향이 없다
+// (남은 기록은 정리 작업이 실제 데이터를 보고 다시 판정한다).
+async function finishSignupApprovalAttempt(
+  client: SupabaseClient<Database>,
+  authUserId: string,
+  status: "completed" | "cleaned",
+) {
+  const { error } = await createSignupApprovalAttemptsTable(client)
+    .update({ status, updated_at: new Date().toISOString() })
+    .eq("auth_user_id", authUserId)
+    .eq("status", "creating");
+
+  if (error) {
+    logServerError(
+      "SIGNUP_APPROVAL_ATTEMPT_UPDATE_FAILED",
+      `auth user ${authUserId}: ${error.message ?? ""}`,
+    );
+  }
+}
+
+type AuthUserLookup = "exists" | "missing" | "unknown";
+
+async function lookupAuthUser(
+  client: SupabaseClient<Database>,
+  authUserId: string,
+): Promise<AuthUserLookup> {
+  const { data, error } = await client.auth.admin.getUserById(authUserId);
+
+  if (!error && data.user) {
+    return "exists";
+  }
+
+  if (error?.status === 404) {
+    return "missing";
+  }
+
+  logServerError(
+    "SIGNUP_APPROVAL_AUTH_LOOKUP_FAILED",
+    `auth user ${authUserId}: ${error?.message ?? "no user returned"}`,
+  );
+  return "unknown";
+}
+
+// 프로필이 있는지 확인한다. 프로필은 0074 함수 안에서 승인 확정과 함께만 만들어지므로
+// 프로필 ID 또는 인증 계정에 연결된 프로필이 있으면 승인이 끝난 것이다.
+async function hasProfileForAttempt(
+  client: SupabaseClient<Database>,
+  attempt: SignupApprovalAttemptRow,
+): Promise<boolean | null> {
+  const table = client.from("profiles") as unknown as {
+    select: (columns: string) => {
+      or: (filters: string) => {
+        limit: (count: number) => Promise<{
+          data: { id: string }[] | null;
+          error: PostgrestErrorLike | null;
+        }>;
+      };
+    };
+  };
+  const { data, error } = await table
+    .select("id")
+    .or(`id.eq.${attempt.profile_id},auth_user_id.eq.${attempt.auth_user_id}`)
+    .limit(1);
+
+  if (error) {
+    logServerError(
+      "SIGNUP_APPROVAL_PROFILE_LOOKUP_FAILED",
+      `attempt ${attempt.id}: ${error.message ?? ""}`,
+    );
+    return null;
+  }
+
+  return (data ?? []).length > 0;
+}
+
+async function recordCleanupFailure(
+  client: SupabaseClient<Database>,
+  attempt: SignupApprovalAttemptRow,
+  message: string,
+) {
+  const { error } = await createSignupApprovalAttemptsTable(client)
+    .update({
+      cleanup_attempts: attempt.cleanup_attempts + 1,
+      last_error: message.slice(0, 500),
+      updated_at: new Date().toISOString(),
+    })
+    .eq("auth_user_id", attempt.auth_user_id)
+    .eq("status", "creating");
+
+  if (error) {
+    logServerError(
+      "SIGNUP_APPROVAL_ATTEMPT_UPDATE_FAILED",
+      `attempt ${attempt.id}: ${error.message ?? ""}`,
+    );
+  }
+}
+
+async function recoverSignupApprovalAttempt(
+  client: SupabaseClient<Database>,
+  attempt: SignupApprovalAttemptRow,
+) {
+  const hadProfile = await hasProfileForAttempt(client, attempt);
+
+  if (hadProfile === null) {
+    return;
+  }
+
+  if (hadProfile) {
+    await finishSignupApprovalAttempt(client, attempt.auth_user_id, "completed");
+    return;
+  }
+
+  // 아직 이 승인의 선점이 남아 있으면 먼저 풀어, 이 승인이 더는 확정되지 않게 막는다.
+  const release = await releaseApprovalClaim(
+    client,
+    attempt.signup_request_id,
+    attempt.claimed_at,
+  );
+
+  if (release === "error") {
+    return;
+  }
+
+  // 선점을 푸는 사이 승인이 확정됐을 수 있으니 한 번 더 확인한다.
+  const hasProfileNow = await hasProfileForAttempt(client, attempt);
+
+  if (hasProfileNow === null) {
+    return;
+  }
+
+  if (hasProfileNow) {
+    await finishSignupApprovalAttempt(client, attempt.auth_user_id, "completed");
+    return;
+  }
+
+  const authUser = await lookupAuthUser(client, attempt.auth_user_id);
+
+  if (authUser === "unknown") {
+    await recordCleanupFailure(client, attempt, "auth user lookup failed");
+    return;
+  }
+
+  if (authUser === "exists") {
+    const { error: deleteError } = await client.auth.admin.deleteUser(
+      attempt.auth_user_id,
+    );
+
+    if (deleteError && deleteError.status !== 404) {
+      logServerError(
+        "SIGNUP_APPROVAL_RECOVERY_AUTH_DELETE_FAILED",
+        `auth user ${attempt.auth_user_id}: ${deleteError.message ?? ""}`,
+      );
+      await recordCleanupFailure(client, attempt, deleteError.message ?? "auth delete failed");
+      return;
+    }
+  }
+
+  await finishSignupApprovalAttempt(client, attempt.auth_user_id, "cleaned");
+}
+
+// 10분 넘게 처리 중으로 남은 승인 기록을 정리한다. 실패해도 호출한 화면에는 영향이 없다.
+async function recoverStaleSignupApprovalAttempts(client: SupabaseClient<Database>) {
+  try {
+    const staleBefore = new Date(Date.now() - APPROVAL_ATTEMPT_STALE_MS).toISOString();
+    const { data, error } = await createSignupApprovalAttemptsTable(client)
+      .select("id, signup_request_id, claimed_at, auth_user_id, profile_id, cleanup_attempts")
+      .eq("status", "creating")
+      .lt("created_at", staleBefore)
+      .order("created_at", { ascending: true })
+      .limit(APPROVAL_ATTEMPT_RECOVERY_BATCH);
+
+    if (error) {
+      logServerError("SIGNUP_APPROVAL_RECOVERY_LIST_FAILED", error.message ?? "");
+      return;
+    }
+
+    for (const attempt of data ?? []) {
+      await recoverSignupApprovalAttempt(client, attempt);
+    }
+  } catch (caught) {
+    logServerError(
+      "SIGNUP_APPROVAL_RECOVERY_FAILED",
+      caught instanceof Error ? caught.message : String(caught),
+    );
+  }
+}
+
 export async function getPendingSignupRequests(): Promise<
   SignupRequestActionResult<SignupRequestRow[]>
 > {
@@ -330,6 +588,9 @@ export async function getPendingSignupRequests(): Promise<
       },
     };
   }
+
+  // 끊긴 승인이 남긴 인증 계정·선점을 먼저 정리한다(정리된 선점은 목록에 바로 반영).
+  await recoverStaleSignupApprovalAttempts(client);
 
   const signupRequestsTable = createSignupRequestsListTable(client);
   const { data, error } = await signupRequestsTable
@@ -526,7 +787,36 @@ export async function approveSignupRequest({
     };
   }
 
+  // 인증 계정 ID와 프로필 ID를 미리 정해 처리 기록에 남긴다. 계정 생성 응답이
+  // 유실되거나 서버가 중간에 꺼져도 정리 작업이 어떤 계정을 지울지 알 수 있다.
+  // 프로필 ID는 응답 유실 시 신청 행의 created_profile_id로 확정 여부를 확인하는 데도 쓴다.
+  const authUserId = randomUUID();
+  const profileId = randomUUID();
+
+  const { error: attemptError } = await createSignupApprovalAttemptsTable(client).insert({
+    signup_request_id: request.id,
+    claimed_at: claimedAt,
+    admin_profile_id: admin.profile.id,
+    auth_user_id: authUserId,
+    profile_id: profileId,
+  });
+
+  if (attemptError) {
+    // 기록 없이 계정을 만들면 끊겼을 때 정리할 수 없으므로 여기서 멈춘다.
+    logServerError("SIGNUP_APPROVAL_ATTEMPT_CREATE_FAILED", attemptError.message ?? "");
+    await releaseApprovalClaim(client, request.id, claimedAt);
+    return {
+      ok: false,
+      error: {
+        status: 500,
+        code: "SIGNUP_APPROVAL_ATTEMPT_CREATE_FAILED",
+        message: "지금 가입 신청을 승인할 수 없습니다. 잠시 후 다시 시도해 주세요.",
+      },
+    };
+  }
+
   const { data: authData, error: authError } = await client.auth.admin.createUser({
+    id: authUserId,
     email: request.email,
     password: generateTemporaryPassword(),
     email_confirm: true,
@@ -536,27 +826,47 @@ export async function approveSignupRequest({
     },
   });
 
-  if (authError || !authData.user) {
+  if (authError || authData.user?.id !== authUserId) {
     logServerError("SIGNUP_REQUEST_AUTH_CREATE_FAILED", authError?.message ?? "");
-    await releaseApprovalClaim(client, request.id, claimedAt);
-    return {
-      ok: false,
-      error: {
-        status: isDuplicateAuthUserError(authError) ? 409 : 500,
-        code: isDuplicateAuthUserError(authError)
-          ? "SIGNUP_REQUEST_EMAIL_ALREADY_REGISTERED"
-          : "SIGNUP_REQUEST_AUTH_CREATE_FAILED",
-        message: isDuplicateAuthUserError(authError)
-          ? "이미 등록된 이메일입니다."
-          : "계정 생성 중 오류가 발생했습니다.",
-      },
-    };
-  }
 
-  const authUserId = authData.user.id;
-  // 프로필 ID를 미리 정해 넘긴다. 응답이 유실돼도 신청 행의 created_profile_id로
-  // 이번 승인이 확정됐는지 알 수 있다.
-  const profileId = randomUUID();
+    // 응답만 유실되고 계정은 만들어졌을 수 있으니 미리 정한 ID로 확인한다.
+    const authUser = await lookupAuthUser(client, authUserId);
+    // 인증 서버의 오류 응답이 도착했으면 생성 요청은 끝난 것이라 "없음"을 믿을 수 있다.
+    // 응답 없이 끊겼으면 요청이 늦게 처리될 수 있어 "없음"도 확정하지 않는다.
+    const authResponseArrived =
+      typeof authError?.status === "number" && authError.status > 0;
+
+    if (authUser === "unknown" || (authUser === "missing" && !authResponseArrived)) {
+      // 계정이 생겼는지 모르므로 기록을 처리 중으로 두고 정리 작업에 맡긴다.
+      return {
+        ok: false,
+        error: {
+          status: 500,
+          code: "SIGNUP_REQUEST_AUTH_CREATE_UNCONFIRMED",
+          message:
+            "계정 생성 결과를 확인하지 못했습니다. 잠시 후 새로고침해 가입 신청 상태를 확인해 주세요.",
+        },
+      };
+    }
+
+    if (authUser === "missing") {
+      await releaseApprovalClaim(client, request.id, claimedAt);
+      await finishSignupApprovalAttempt(client, authUserId, "cleaned");
+      return {
+        ok: false,
+        error: {
+          status: isDuplicateAuthUserError(authError) ? 409 : 500,
+          code: isDuplicateAuthUserError(authError)
+            ? "SIGNUP_REQUEST_EMAIL_ALREADY_REGISTERED"
+            : "SIGNUP_REQUEST_AUTH_CREATE_FAILED",
+          message: isDuplicateAuthUserError(authError)
+            ? "이미 등록된 이메일입니다."
+            : "계정 생성 중 오류가 발생했습니다.",
+        },
+      };
+    }
+    // exists: 계정은 실제로 만들어졌으므로 그대로 승인을 이어 간다.
+  }
 
   // 프로필 생성·역할 부여·신청 승인 확정을 DB 한 트랜잭션으로 처리한다(0074).
   // 실패하면 셋 다 되돌려지므로 앱은 인증 계정만 정리하면 된다.
@@ -581,6 +891,7 @@ export async function approveSignupRequest({
   const finalizedRow = Array.isArray(finalized) ? finalized[0] : null;
 
   if (!finalizeError && finalizedRow?.approved_profile_id === profileId) {
+    await finishSignupApprovalAttempt(client, authUserId, "completed");
     return { ok: true, data: { profile_id: profileId } };
   }
 
@@ -615,11 +926,13 @@ export async function approveSignupRequest({
     }
 
     if (outcome === "approved_by_me") {
+      await finishSignupApprovalAttempt(client, authUserId, "completed");
       return { ok: true, data: { profile_id: profileId } };
     }
 
     if (outcome === "unknown") {
       // 승인 여부를 모르므로 아무것도 지우지 않고 선점도 그대로 둔다.
+      // 처리 기록이 남아 있으므로 정리 작업이 나중에 실제 데이터를 보고 정리한다.
       return {
         ok: false,
         error: {
@@ -639,12 +952,15 @@ export async function approveSignupRequest({
 
   // 여기까지 오면 이번 승인은 확정되지 않았고 프로필·역할도 없다. 인증 계정만 정리한다.
   const { error: authDeleteError } = await client.auth.admin.deleteUser(authUserId);
-  const cleanedUp = !authDeleteError;
+  const cleanedUp = !authDeleteError || authDeleteError.status === 404;
 
-  if (authDeleteError) {
+  if (cleanedUp) {
+    await finishSignupApprovalAttempt(client, authUserId, "cleaned");
+  } else {
+    // 처리 기록을 처리 중으로 남겨 정리 작업이 다시 시도하게 한다.
     logServerError(
       "SIGNUP_REQUEST_ROLLBACK_AUTH_FAILED",
-      `auth user ${authUserId}: ${authDeleteError.message ?? ""}`,
+      `auth user ${authUserId}: ${authDeleteError?.message ?? ""}`,
     );
   }
 
