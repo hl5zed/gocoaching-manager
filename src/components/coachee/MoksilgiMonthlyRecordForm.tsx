@@ -258,6 +258,17 @@ export function MoksilgiMonthlyRecordForm({
 
       {detailGoal.measurement_type === "daily_check" ? (
         <div>
+          {embedded ? (
+            // 화면을 연 시점에 체크돼 있던 날짜. 영역 저장 시 사용자가 바꾼 날짜만 골라
+            // 반영해서, 그 사이 홈 화면에서 체크한 날짜를 덮어쓰지 않도록 한다.
+            <input
+              name={fieldName("daily_checks_base")}
+              type="hidden"
+              value={Array.from({ length: totalDays }, (_, index) => index + 1)
+                .filter((day) => dailyChecks.get(String(day)) === true)
+                .join(",")}
+            />
+          ) : null}
           <div className="mb-2 flex items-center justify-between">
             <span className="text-xs font-medium text-ink-muted">{actionHeader}</span>
             <span className="text-xs font-semibold text-brand-600">

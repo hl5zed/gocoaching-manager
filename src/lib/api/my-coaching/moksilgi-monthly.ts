@@ -649,6 +649,34 @@ function buildMonthlyRecordValues(
   };
 }
 
+/**
+ * 화면을 연 시점의 체크 날짜(daily_checks_base)와 비교해 사용자가 바꾼 날짜만 돌려준다.
+ * DB 함수는 이 날짜만 최신 기록에 덮어써서, 그 사이 홈에서 체크한 날짜를 지우지 않는다.
+ * 기준값이 없으면(예전 화면에서 보낸 요청) null을 돌려주고 전체를 그대로 저장한다.
+ */
+function changedDailyChecks(
+  formData: FormData,
+  year: number,
+  month: number,
+): Record<string, boolean> | null {
+  const baseValue = formData.get("daily_checks_base");
+  if (typeof baseValue !== "string") return null;
+  const baseDays = new Set(
+    baseValue
+      .split(",")
+      .map((value) => value.trim())
+      .filter((value) => value.length > 0),
+  );
+  const current = sanitizeDailyChecks(formData, year, month);
+  const changes: Record<string, boolean> = {};
+  for (const [day, checked] of Object.entries(current)) {
+    if (checked !== baseDays.has(day)) {
+      changes[day] = checked;
+    }
+  }
+  return changes;
+}
+
 export type SaveMyMoksilgiMonthlyAreaRecordsInput = {
   year: number;
   month: number;
@@ -715,6 +743,10 @@ export async function saveMyMoksilgiMonthlyAreaRecords(
       detail_goal_id: detail.id,
       ...buildMonthlyRecordValues(detail, goal.formData, year, month),
       annual_target: annualTarget !== null && annualTarget >= 0 ? annualTarget : null,
+      daily_check_changes:
+        detail.measurement_type === "daily_check"
+          ? changedDailyChecks(goal.formData, year, month)
+          : null,
     });
   }
 
