@@ -1,6 +1,9 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { createServerClient } from "@supabase/ssr";
-import type { SupabaseClient } from "@supabase/supabase-js";
+import {
+  isAuthRetryableFetchError,
+  type SupabaseClient,
+} from "@supabase/supabase-js";
 import { serializeVerifiedRoles } from "@/lib/auth/get-user-roles";
 import { hasRole } from "@/lib/auth/has-role";
 import {
@@ -20,6 +23,7 @@ import {
   isPublicRoute,
 } from "@/lib/auth/route-access";
 import { isActiveLocale, type ActiveLocale } from "@/lib/i18n/config";
+import { toSafeDbErrorLog } from "@/lib/logging/safe-db-error";
 import type { Database, ProfileStatus, UserRole } from "@/types/database";
 
 const SUPABASE_HOST = process.env.NEXT_PUBLIC_SUPABASE_URL
@@ -242,6 +246,93 @@ function createApiError(status: number, code: string, message: string) {
   );
 }
 
+const SERVICE_UNAVAILABLE_RETRY_AFTER_SECONDS = 5;
+const SERVICE_UNAVAILABLE_MESSAGE =
+  "일시적으로 서비스를 이용할 수 없습니다. 잠시 후 다시 시도해 주세요.";
+
+type AuthInfraStage = "claims" | "profile";
+
+/**
+ * 인증·프로필 조회 인프라 장애 로그. 장애 지표/경보는 이 태그로 집계한다.
+ * 사용자 ID·이메일은 남기지 않는다.
+ */
+function logAuthInfraUnavailable(
+  stage: AuthInfraStage,
+  pathname: string,
+  error: unknown,
+) {
+  console.error("[proxy] auth_infra_unavailable", {
+    stage,
+    pathname,
+    error: toSafeDbErrorLog(error),
+  });
+}
+
+/**
+ * 인증·프로필 조회가 일시적으로 실패했을 때의 응답(503).
+ * 권한 거부(403)·로그인 필요(401)와 구분하고, 쿠키는 지우지 않는다.
+ */
+function createServiceUnavailableResponse(request: NextRequest) {
+  const response = isApiRoute(request.nextUrl.pathname)
+    ? NextResponse.json(
+        {
+          ok: false,
+          error: {
+            code: "SERVICE_UNAVAILABLE",
+            message: SERVICE_UNAVAILABLE_MESSAGE,
+          },
+        },
+        { status: 503 },
+      )
+    : new NextResponse(buildServiceUnavailableHtml(request), {
+        status: 503,
+        headers: { "Content-Type": "text/html; charset=utf-8" },
+      });
+
+  response.headers.set("Retry-After", String(SERVICE_UNAVAILABLE_RETRY_AFTER_SECONDS));
+  response.headers.set("Cache-Control", "no-store");
+
+  return applySecurityHeaders(response);
+}
+
+function escapeHtmlAttribute(value: string) {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/"/g, "&quot;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+function buildServiceUnavailableHtml(request: NextRequest) {
+  const retryHref = escapeHtmlAttribute(
+    `${request.nextUrl.pathname}${request.nextUrl.search}`,
+  );
+
+  return `<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>잠시 후 다시 시도해 주세요</title>
+<style>
+body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#f8fafc;color:#0f172a;font-family:system-ui,-apple-system,"Apple SD Gothic Neo","Malgun Gothic",sans-serif}
+main{max-width:28rem;margin:1.5rem;padding:2rem;background:#fff;border:1px solid #e2e8f0;border-radius:0.75rem;text-align:center}
+h1{margin:0 0 0.75rem;font-size:1.25rem}
+p{margin:0 0 1.5rem;line-height:1.6;color:#475569}
+a{display:inline-block;padding:0.625rem 1.25rem;border-radius:0.5rem;background:#0f172a;color:#fff;text-decoration:none}
+</style>
+</head>
+<body>
+<main>
+<h1>서비스 연결이 원활하지 않습니다</h1>
+<p>${SERVICE_UNAVAILABLE_MESSAGE}<br>로그아웃하거나 다시 로그인하지 않으셔도 됩니다.</p>
+<a href="${retryHref}">다시 시도</a>
+</main>
+</body>
+</html>`;
+}
+
 function createMiddlewareSupabaseClient(
   request: NextRequest,
   requestHeaders: Headers,
@@ -300,7 +391,11 @@ type ProfileMiddlewareRow = {
 
 type ProfileMiddlewareResult =
   | { ok: true; context: ProfileMiddlewareContext; roles: UserRole[] | null }
-  | { ok: false };
+  | { ok: false; reason: "not_found" }
+  | { ok: false; reason: "unavailable"; error: unknown };
+
+/** 프로필 조회가 DB 오류로 실패하면 이만큼 기다렸다가 한 번만 다시 시도한다. */
+const PROFILE_LOOKUP_RETRY_DELAY_MS = 150;
 
 function toProfileMiddlewareContext(row: ProfileMiddlewareRow): ProfileMiddlewareContext {
   const preferredLocale = isActiveLocale(row.preferred_locale)
@@ -315,10 +410,34 @@ function toProfileMiddlewareContext(row: ProfileMiddlewareRow): ProfileMiddlewar
 }
 
 /**
+ * 프로필 조회. DB 오류(일시 장애)면 짧게 기다렸다가 한 번만 다시 시도한다.
+ * 프로필 없음(not_found)은 다시 시도하지 않는다.
+ */
+async function getProfileForMiddleware(
+  supabase: SupabaseClient<Database>,
+  authUserId: string,
+  includeRoles: boolean,
+): Promise<ProfileMiddlewareResult> {
+  const firstResult = await queryProfileForMiddleware(
+    supabase,
+    authUserId,
+    includeRoles,
+  );
+
+  if (firstResult.ok || firstResult.reason === "not_found") {
+    return firstResult;
+  }
+
+  await new Promise((resolve) => setTimeout(resolve, PROFILE_LOOKUP_RETRY_DELAY_MS));
+
+  return queryProfileForMiddleware(supabase, authUserId, includeRoles);
+}
+
+/**
  * profile 조회. includeRoles 이면 활성 역할을 같은 요청에 함께 불러온다(role_gate 경로의 왕복 1회 절약).
  * 역할 필터는 getRolesByProfileId 와 같다: status=active, is_active, 삭제 안 됨, 만료 안 됨.
  */
-async function getProfileForMiddleware(
+async function queryProfileForMiddleware(
   supabase: SupabaseClient<Database>,
   authUserId: string,
   includeRoles: boolean,
@@ -332,8 +451,12 @@ async function getProfileForMiddleware(
       .is("deleted_at", null)
       .maybeSingle();
 
-    if (error || !data) {
-      return { ok: false };
+    if (error) {
+      return { ok: false, reason: "unavailable", error };
+    }
+
+    if (!data) {
+      return { ok: false, reason: "not_found" };
     }
 
     return {
@@ -357,8 +480,12 @@ async function getProfileForMiddleware(
     })
     .maybeSingle();
 
-  if (error || !data) {
-    return { ok: false };
+  if (error) {
+    return { ok: false, reason: "unavailable", error };
+  }
+
+  if (!data) {
+    return { ok: false, reason: "not_found" };
   }
 
   const roleRows = (data.user_roles ?? []) as { role: UserRole }[];
@@ -428,6 +555,11 @@ export async function proxy(request: NextRequest) {
       return createExpiredSessionResponse(request);
     }
 
+    if (isAuthRetryableFetchError(claimsError)) {
+      logAuthInfraUnavailable("claims", pathname, claimsError);
+      return createServiceUnavailableResponse(request);
+    }
+
     return isApiRoute(pathname)
       ? createApiError(401, "UNAUTHORIZED", "로그인이 필요합니다.")
       : createLoginRedirect(request);
@@ -449,6 +581,11 @@ export async function proxy(request: NextRequest) {
   );
 
   if (!profileForMiddleware.ok) {
+    if (profileForMiddleware.reason === "unavailable") {
+      logAuthInfraUnavailable("profile", pathname, profileForMiddleware.error);
+      return createServiceUnavailableResponse(request);
+    }
+
     return getRoleErrorResponse(request);
   }
 
