@@ -1,14 +1,12 @@
-import { randomBytes } from "crypto";
+import { randomBytes, randomUUID } from "crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { requireAdminProfile } from "@/lib/auth/require-admin-profile";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import type {
   Database,
-  ProfileInsert,
   ScopeType,
   SignupRequestRow,
   UserRole,
-  UserRoleInsert,
 } from "@/types/database";
 
 // Mirrors ROLE_SCOPE_RULES in src/app/api/admin/users/route.ts and
@@ -224,83 +222,15 @@ function createProfileLookupTable(client: SupabaseClient<Database>) {
   };
 }
 
-function createProfilesTable(client: SupabaseClient<Database>) {
-  return client.from("profiles") as unknown as {
-    insert: (values: ProfileInsert) => {
-      select: (columns: string) => {
-        single: () => Promise<{
-          data: { id: string } | null;
-          error: PostgrestErrorLike | null;
-        }>;
-      };
-    };
-    delete: () => {
-      eq: (column: "id", value: string) => Promise<{ error: PostgrestErrorLike | null }>;
-    };
-  };
-}
-
-function createUserRolesTable(client: SupabaseClient<Database>) {
-  return client.from("user_roles") as unknown as {
-    insert: (values: UserRoleInsert) => Promise<{ error: PostgrestErrorLike | null }>;
-    delete: () => {
-      eq: (
-        column: "profile_id",
-        value: string,
-      ) => Promise<{ error: PostgrestErrorLike | null }>;
-    };
-  };
-}
-
-// 승인 마지막 단계(신청 상태 변경)가 실패하면 — 예: 다른 관리자가 그 사이에
-// 반려를 확정한 경우 — 이번 승인에서 만든 역할·프로필·인증 계정을 되돌린다.
-// 앞 단계 삭제가 실패하면 뒤 단계는 건너뛴다(남은 데이터 서로 연결 유지).
-async function rollbackApprovedAccount(
-  client: SupabaseClient<Database>,
-  profileId: string,
-  authUserId: string,
-): Promise<boolean> {
-  const { error: roleDeleteError } = await createUserRolesTable(client)
-    .delete()
-    .eq("profile_id", profileId);
-
-  if (roleDeleteError) {
-    logServerError(
-      "SIGNUP_REQUEST_ROLLBACK_ROLE_FAILED",
-      `profile ${profileId}: ${roleDeleteError.message ?? ""}`,
-    );
-    return false;
-  }
-
-  const { error: profileDeleteError } = await createProfilesTable(client)
-    .delete()
-    .eq("id", profileId);
-
-  if (profileDeleteError) {
-    logServerError(
-      "SIGNUP_REQUEST_ROLLBACK_PROFILE_FAILED",
-      `profile ${profileId}: ${profileDeleteError.message ?? ""}`,
-    );
-    return false;
-  }
-
-  const { error: authDeleteError } = await client.auth.admin.deleteUser(authUserId);
-
-  if (authDeleteError) {
-    logServerError(
-      "SIGNUP_REQUEST_ROLLBACK_AUTH_FAILED",
-      `auth user ${authUserId}: ${authDeleteError.message ?? ""}`,
-    );
-    return false;
-  }
-
-  return true;
-}
-
-// 저장 요청의 응답이 오류로 왔다고 해서 DB에 반영되지 않았다고 단정할 수 없다
-// (응답만 유실될 수 있음). 그래서 되돌리기 전에 실제 상태를 다시 조회한다.
-// "unknown"이면 아무것도 지우지 않는다.
-type SavedCheck = "saved" | "not_saved" | "unknown";
+// finalize_signup_approval(0074)이 거부할 때 돌려주는 코드. 이 코드가 오면
+// 응답이 도착한 것이므로 DB 트랜잭션이 확실히 되돌려졌다.
+const SIGNUP_APPROVAL_REJECTIONS = [
+  "SIGNUP_APPROVAL_INVALID_INPUT",
+  "SIGNUP_APPROVAL_NOT_FOUND",
+  "SIGNUP_APPROVAL_NOT_PENDING",
+  "SIGNUP_APPROVAL_CLAIM_LOST",
+  "SIGNUP_APPROVAL_EMAIL_REGISTERED",
+] as const;
 
 function isSameTimestamp(a: string | null, b: string) {
   if (!a) {
@@ -312,82 +242,7 @@ function isSameTimestamp(a: string | null, b: string) {
   return !Number.isNaN(aMs) && aMs === bMs;
 }
 
-async function checkProfileSavedForAuthUser(
-  client: SupabaseClient<Database>,
-  authUserId: string,
-): Promise<{ result: SavedCheck; profileId: string | null }> {
-  const table = client.from("profiles") as unknown as {
-    select: (columns: string) => {
-      eq: (
-        column: "auth_user_id",
-        value: string,
-      ) => {
-        maybeSingle: () => Promise<{
-          data: { id: string } | null;
-          error: PostgrestErrorLike | null;
-        }>;
-      };
-    };
-  };
-  const { data, error } = await table
-    .select("id")
-    .eq("auth_user_id", authUserId)
-    .maybeSingle();
-
-  if (error) {
-    logServerError(
-      "SIGNUP_REQUEST_PROFILE_RECHECK_FAILED",
-      `auth user ${authUserId}: ${error.message ?? ""}`,
-    );
-    return { result: "unknown", profileId: null };
-  }
-
-  return data
-    ? { result: "saved", profileId: data.id }
-    : { result: "not_saved", profileId: null };
-}
-
-async function checkRoleSavedForProfile(
-  client: SupabaseClient<Database>,
-  profileId: string,
-  role: UserRole,
-): Promise<SavedCheck> {
-  const table = client.from("user_roles") as unknown as {
-    select: (columns: string) => {
-      eq: (
-        column: "profile_id" | "role",
-        value: string,
-      ) => {
-        eq: (
-          column: "profile_id" | "role",
-          value: string,
-        ) => {
-          limit: (count: number) => Promise<{
-            data: { id: string }[] | null;
-            error: PostgrestErrorLike | null;
-          }>;
-        };
-      };
-    };
-  };
-  const { data, error } = await table
-    .select("id")
-    .eq("profile_id", profileId)
-    .eq("role", role)
-    .limit(1);
-
-  if (error) {
-    logServerError(
-      "SIGNUP_REQUEST_ROLE_RECHECK_FAILED",
-      `profile ${profileId}: ${error.message ?? ""}`,
-    );
-    return "unknown";
-  }
-
-  return (data ?? []).length > 0 ? "saved" : "not_saved";
-}
-
-// 최종 승인 저장의 결과를 신청 건을 다시 읽어 판정한다.
+// 최종 승인(finalize_signup_approval) 응답이 유실됐을 때 신청 건을 다시 읽어 판정한다.
 // - approved_by_me: 이번 승인으로 확정됨(되돌리면 안 됨)
 // - still_mine: 아직 대기 중이고 내 선점 그대로(반영 안 된 것이 확실)
 // - processed_by_other: 다른 관리자가 반려·승인했거나 선점을 가져감
@@ -699,146 +554,65 @@ export async function approveSignupRequest({
   }
 
   const authUserId = authData.user.id;
-  const profilesTable = createProfilesTable(client);
-  const profileInsert: ProfileInsert = {
-    auth_user_id: authUserId,
-    full_name: request.name,
-    display_name: request.name,
-    email: request.email,
-    primary_role: request.requested_role,
-    status: "active",
-    preferred_language: request.requested_locale ?? "ko",
-    country_id: affiliation?.countryId || null,
-    region_id: affiliation?.regionId || null,
-    organization_id: affiliation?.organizationId || null,
-    church_id: affiliation?.churchId || null,
-    group_id: affiliation?.groupId || null,
-  };
-  const { data: profile, error: profileError } = await profilesTable
-    .insert(profileInsert)
-    .select("id")
-    .single();
+  // 프로필 ID를 미리 정해 넘긴다. 응답이 유실돼도 신청 행의 created_profile_id로
+  // 이번 승인이 확정됐는지 알 수 있다.
+  const profileId = randomUUID();
 
-  let profileId = profile?.id ?? null;
+  // 프로필 생성·역할 부여·신청 승인 확정을 DB 한 트랜잭션으로 처리한다(0074).
+  // 실패하면 셋 다 되돌려지므로 앱은 인증 계정만 정리하면 된다.
+  const { data: finalized, error: finalizeError } = await client.rpc(
+    "finalize_signup_approval",
+    {
+      p_signup_request_id: request.id,
+      p_claimed_at: claimedAt,
+      p_admin_profile_id: admin.profile.id,
+      p_profile_id: profileId,
+      p_auth_user_id: authUserId,
+      p_scope_type: effectiveScopeType,
+      p_scope_id: effectiveScopeType === "global" ? null : effectiveScopeId,
+      p_country_id: affiliation?.countryId || null,
+      p_region_id: affiliation?.regionId || null,
+      p_organization_id: affiliation?.organizationId || null,
+      p_church_id: affiliation?.churchId || null,
+      p_group_id: affiliation?.groupId || null,
+    },
+  );
 
-  if (profileError || !profileId) {
-    logServerError("SIGNUP_REQUEST_PROFILE_CREATE_FAILED", profileError?.message ?? "");
+  const finalizedRow = Array.isArray(finalized) ? finalized[0] : null;
 
-    // 응답만 유실되고 프로필은 저장됐을 수 있으니 다시 확인한다.
-    const profileCheck = await checkProfileSavedForAuthUser(client, authUserId);
-
-    if (profileCheck.result === "saved" && profileCheck.profileId) {
-      profileId = profileCheck.profileId;
-    } else if (profileCheck.result === "unknown") {
-      // 저장 여부를 모르므로 아무것도 지우지 않는다. 선점은 5분 뒤 만료되고,
-      // 같은 이메일 재승인은 이메일 중복 확인에서 막힌다.
-      return {
-        ok: false,
-        error: {
-          status: 500,
-          code: "SIGNUP_REQUEST_PROFILE_CREATE_UNCONFIRMED",
-          message:
-            "프로필 생성 결과를 확인하지 못했습니다. 잠시 후 새로고침해 회원 목록과 가입 신청 상태를 확인해 주세요.",
-        },
-      };
-    } else {
-      await client.auth.admin.deleteUser(authUserId);
-      await releaseApprovalClaim(client, request.id, claimedAt);
-      return {
-        ok: false,
-        error: {
-          status: 500,
-          code: "SIGNUP_REQUEST_PROFILE_CREATE_FAILED",
-          message: "프로필 생성 중 오류가 발생했습니다.",
-        },
-      };
-    }
+  if (!finalizeError && finalizedRow?.approved_profile_id === profileId) {
+    return { ok: true, data: { profile_id: profileId } };
   }
 
-  const userRolesTable = createUserRolesTable(client);
-  const roleInsert: UserRoleInsert = {
-    profile_id: profileId,
-    role: request.requested_role,
-    scope_type: effectiveScopeType,
-    scope_id: effectiveScopeType === "global" ? null : effectiveScopeId,
-    granted_by: admin.profile.id,
-    status: "active",
-    is_active: true,
-  };
-  const { error: roleError } = await userRolesTable.insert(roleInsert);
+  const finalizeMessage =
+    finalizeError?.message ?? "finalize_signup_approval returned no row";
+  logServerError("SIGNUP_REQUEST_FINALIZE_FAILED", finalizeMessage);
 
-  if (roleError) {
-    logServerError("SIGNUP_REQUEST_ROLE_CREATE_FAILED", roleError.message ?? "");
+  // DB가 거부 코드를 돌려준 경우는 응답이 도착한 것이므로 트랜잭션이 확실히 되돌려졌다.
+  const rejection =
+    SIGNUP_APPROVAL_REJECTIONS.find((code) => finalizeMessage.includes(code)) ?? null;
+  let processedByOther =
+    rejection === "SIGNUP_APPROVAL_NOT_PENDING" ||
+    rejection === "SIGNUP_APPROVAL_CLAIM_LOST" ||
+    rejection === "SIGNUP_APPROVAL_NOT_FOUND";
 
-    // 응답만 유실되고 역할은 저장됐을 수 있으니 다시 확인한다.
-    const roleCheck = await checkRoleSavedForProfile(
-      client,
-      profileId,
-      request.requested_role,
-    );
+  if (!rejection) {
+    // 응답 유실 등으로 결과를 모른다. 신청 건을 다시 읽어 확인한 뒤에만 정리한다.
+    let outcome = await checkApprovalOutcome(client, request.id, profileId, claimedAt);
 
-    if (roleCheck === "unknown") {
-      return {
-        ok: false,
-        error: {
-          status: 500,
-          code: "SIGNUP_REQUEST_ROLE_CREATE_UNCONFIRMED",
-          message:
-            "역할 부여 결과를 확인하지 못했습니다. 잠시 후 새로고침해 회원 목록과 가입 신청 상태를 확인해 주세요.",
-        },
-      };
+    if (outcome === "still_mine") {
+      // 먼저 내 선점을 풀어, 늦게 도착한 승인 처리가 더는 적용되지 않게 막는다
+      // (DB 함수는 내 선점일 때만 승인한다).
+      const release = await releaseApprovalClaim(client, request.id, claimedAt);
+
+      if (release !== "released") {
+        outcome = await checkApprovalOutcome(client, request.id, profileId, claimedAt);
+
+        if (outcome === "still_mine") {
+          outcome = "unknown";
+        }
+      }
     }
-
-    if (roleCheck === "not_saved") {
-      await profilesTable.delete().eq("id", profileId);
-      await client.auth.admin.deleteUser(authUserId);
-      await releaseApprovalClaim(client, request.id, claimedAt);
-      return {
-        ok: false,
-        error: {
-          status: 500,
-          code: "SIGNUP_REQUEST_ROLE_CREATE_FAILED",
-          message: "역할 부여 중 오류가 발생했습니다.",
-        },
-      };
-    }
-    // saved: 역할이 실제로 저장됐으므로 그대로 최종 승인 단계로 진행한다.
-  }
-
-  const now = new Date().toISOString();
-  const updateTable = createSignupRequestsUpdateTable(client);
-  const { data: updated, error: updateError } = await updateTable
-    .update({
-      status: "approved",
-      reviewed_by: admin.profile.id,
-      reviewed_at: now,
-      created_profile_id: profileId,
-      approval_claimed_at: null,
-      approval_claimed_by: null,
-      updated_at: now,
-    })
-    .eq("id", request.id)
-    .eq("status", "pending")
-    .eq("approval_claimed_at", claimedAt)
-    .is("deleted_at", null)
-    .select("id")
-    .maybeSingle();
-
-  if (updateError || !updated) {
-    logServerError(
-      "SIGNUP_REQUEST_UPDATE_FAILED",
-      updateError?.message ??
-        "signup request claim was lost (expired and processed concurrently)",
-    );
-
-    // 오류 응답이어도 DB에는 승인이 반영됐을 수 있다(응답 유실).
-    // 신청 건을 다시 읽어 확인한 뒤에만 되돌린다.
-    const outcome = await checkApprovalOutcome(
-      client,
-      request.id,
-      profileId,
-      claimedAt,
-    );
 
     if (outcome === "approved_by_me") {
       return { ok: true, data: { profile_id: profileId } };
@@ -857,68 +631,57 @@ export async function approveSignupRequest({
       };
     }
 
-    let finalOutcome: ApprovalOutcome = outcome;
+    processedByOther = outcome === "processed_by_other";
+  } else {
+    // 내 선점이 남아 있으면 푼다(다른 관리자의 선점은 건드리지 않음).
+    await releaseApprovalClaim(client, request.id, claimedAt);
+  }
 
-    if (outcome === "still_mine") {
-      // 먼저 내 선점을 풀어, 늦게 도착한 승인 저장이 더는 적용되지 않게 막은
-      // 뒤에 되돌린다(최종 저장은 내 선점일 때만 적용됨).
-      const release = await releaseApprovalClaim(client, request.id, claimedAt);
+  // 여기까지 오면 이번 승인은 확정되지 않았고 프로필·역할도 없다. 인증 계정만 정리한다.
+  const { error: authDeleteError } = await client.auth.admin.deleteUser(authUserId);
+  const cleanedUp = !authDeleteError;
 
-      if (release !== "released") {
-        finalOutcome = await checkApprovalOutcome(
-          client,
-          request.id,
-          profileId,
-          claimedAt,
-        );
+  if (authDeleteError) {
+    logServerError(
+      "SIGNUP_REQUEST_ROLLBACK_AUTH_FAILED",
+      `auth user ${authUserId}: ${authDeleteError.message ?? ""}`,
+    );
+  }
 
-        if (finalOutcome === "approved_by_me") {
-          return { ok: true, data: { profile_id: profileId } };
-        }
-
-        if (finalOutcome !== "processed_by_other") {
-          return {
-            ok: false,
-            error: {
-              status: 500,
-              code: "SIGNUP_REQUEST_UPDATE_UNCONFIRMED",
-              message:
-                "승인 결과를 확인하지 못했습니다. 잠시 후 새로고침해 가입 신청 상태와 회원 목록을 확인해 주세요.",
-            },
-          };
-        }
-      }
-    }
-
-    const rolledBack = await rollbackApprovedAccount(client, profileId, authUserId);
-
-    if (finalOutcome === "processed_by_other") {
-      // 그 사이 다른 관리자가 반려·승인했거나 선점을 가져감.
-      return {
-        ok: false,
-        error: {
-          status: 409,
-          code: "SIGNUP_REQUEST_NOT_PENDING",
-          message: rolledBack
-            ? "승인하는 사이 다른 관리자가 이 가입 신청을 처리했습니다. 만들던 계정은 취소했습니다. 새로고침 후 확인해 주세요."
-            : "승인하는 사이 다른 관리자가 이 가입 신청을 처리했습니다. 만들던 계정을 정리하지 못했으니 회원 목록을 확인해 주세요.",
-        },
-      };
-    }
-
+  if (rejection === "SIGNUP_APPROVAL_EMAIL_REGISTERED") {
     return {
       ok: false,
       error: {
-        status: 500,
-        code: "SIGNUP_REQUEST_UPDATE_FAILED",
-        message: rolledBack
-          ? "가입 신청 상태 갱신 중 오류가 발생해 만들던 계정을 취소했습니다. 다시 시도해 주세요."
-          : "가입 신청 상태 갱신 중 오류가 발생했고 만들던 계정을 정리하지 못했습니다. 회원 목록을 확인해 주세요.",
+        status: 409,
+        code: "SIGNUP_REQUEST_EMAIL_ALREADY_REGISTERED",
+        message: "이미 등록된 이메일입니다.",
       },
     };
   }
 
-  return { ok: true, data: { profile_id: profileId } };
+  if (processedByOther) {
+    return {
+      ok: false,
+      error: {
+        status: 409,
+        code: "SIGNUP_REQUEST_NOT_PENDING",
+        message: cleanedUp
+          ? "승인하는 사이 다른 관리자가 이 가입 신청을 처리했습니다. 만들던 계정은 취소했습니다. 새로고침 후 확인해 주세요."
+          : "승인하는 사이 다른 관리자가 이 가입 신청을 처리했습니다. 만들던 계정을 정리하지 못했으니 회원 목록을 확인해 주세요.",
+      },
+    };
+  }
+
+  return {
+    ok: false,
+    error: {
+      status: 500,
+      code: "SIGNUP_REQUEST_UPDATE_FAILED",
+      message: cleanedUp
+        ? "가입 승인 처리 중 오류가 발생해 만들던 계정을 취소했습니다. 다시 시도해 주세요."
+        : "가입 승인 처리 중 오류가 발생했고 만들던 계정을 정리하지 못했습니다. 회원 목록을 확인해 주세요.",
+    },
+  };
 }
 
 export async function rejectSignupRequest({

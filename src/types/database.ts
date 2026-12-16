@@ -2188,6 +2188,27 @@ export type Database = {
           plan_version_type: string;
         }[];
       };
+      // 0074: 가입 승인 프로필·역할·신청 확정을 한 트랜잭션으로 (service_role 전용)
+      finalize_signup_approval: {
+        Args: {
+          p_signup_request_id: string;
+          p_claimed_at: string;
+          p_admin_profile_id: string;
+          p_profile_id: string;
+          p_auth_user_id: string;
+          p_scope_type: ScopeType;
+          p_scope_id?: string | null;
+          p_country_id?: string | null;
+          p_region_id?: string | null;
+          p_organization_id?: string | null;
+          p_church_id?: string | null;
+          p_group_id?: string | null;
+        };
+        Returns: {
+          approval_outcome: "approved" | "already_approved";
+          approved_profile_id: string;
+        }[];
+      };
       // 0073: AI 동반자 일일 횟수 선점·완료·해제 (service_role 전용)
       reserve_ai_companion_request: {
         Args: {
