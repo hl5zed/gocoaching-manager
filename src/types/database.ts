@@ -2144,6 +2144,19 @@ export type Database = {
         Args: { p_profile_ids: string[] };
         Returns: { profile_id: string }[];
       };
+      get_genealogy_scoped_relationships: {
+        Args: { p_scopes: Json; p_status: string };
+        Returns: {
+          id: string;
+          coach_profile_id: string;
+          coachee_profile_id: string;
+          status: string;
+          scope_type: string;
+          scope_id: string | null;
+          created_at: string;
+          updated_at: string;
+        }[];
+      };
     };
     Enums: GeneratedPublic["Enums"];
     CompositeTypes: GeneratedPublic["CompositeTypes"];

@@ -1,10 +1,7 @@
 import { getSession } from "@/lib/auth/getSession";
 import { getVerifiedProfileId } from "@/lib/auth/verified-identity";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
-import {
-  fetchAllByIdChunks,
-  fetchAllPages,
-} from "@/lib/supabase/fetch-in-chunks";
+import { fetchAllPages } from "@/lib/supabase/fetch-in-chunks";
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
 import type {
   CoachingRelationshipStatus,
@@ -908,43 +905,8 @@ function profileMatchesScope(
   return false;
 }
 
-/**
- * access.scopes를 기반으로 coaching_relationships 쿼리에
- * DB 단 사전 필터를 적용한다.
- * global 스코프가 하나라도 있으면 필터를 추가하지 않는다.
- */
-function applyRelationshipScopeFilter<T extends { or: (filter: string) => T }>(
-  query: T,
-  scopes: AuthRoleScope[],
-): T {
-  if (scopes.some((scope) => scope.scope_type === "global")) {
-    return query;
-  }
-
-  const scopedFilters = scopes
-    .filter((scope) => scope.scope_type !== "global" && scope.scope_id !== null)
-    .map(
-      (scope) =>
-        `and(scope_type.eq.${scope.scope_type},scope_id.eq.${scope.scope_id})`,
-    );
-
-  if (scopedFilters.length === 0) {
-    return query.or("scope_type.eq.__none__") as T;
-  }
-
-  return query.or(scopedFilters.join(",")) as T;
-}
-
 const RELATIONSHIP_SELECT_COLUMNS =
   "id, coach_profile_id, coachee_profile_id, status, scope_type, scope_id, created_at, updated_at";
-
-/** profileMatchesScope와 같은 기준: 범위 유형 → profiles 소속 칼럼 */
-const SCOPE_AFFILIATION_COLUMN: Partial<Record<ScopeType, string>> = {
-  country: "country_id",
-  region: "region_id",
-  organization: "organization_id",
-  church: "church_id",
-};
 
 /**
  * 관리자 범위에 해당하는 코칭 관계를 조회한다.
@@ -994,90 +956,38 @@ async function loadRelationshipsForScopes({
     };
   }
 
-  const affiliationFilters = uniqueValues(
-    scopes.map((scope) => {
-      const column = SCOPE_AFFILIATION_COLUMN[scope.scope_type];
-      const scopeId = normalizeUuidFilter(scope.scope_id);
+  // 범위 관리자는 범위 판정을 DB 함수(0061) 안에서 JOIN으로 처리한다.
+  // 관계 범위가 같은 관계 + 코치·코치이 소속(국가·지역·기관·교회)이 범위 안인 관계를
+  // 한 번에 골라 1000행씩 차례로 받으므로, 범위 회원 수가 많아도 요청이 한꺼번에 몰리지 않는다.
+  // 권한 판정·배정/종료 판정(relationshipMatchesScope)은 앱이 지금처럼 한다.
+  const relationshipScopes = scopes
+    .filter((scope) => scope.scope_type !== "global" && scope.scope_id !== null)
+    .map((scope) => ({
+      scope_type: scope.scope_type,
+      scope_id: scope.scope_id as string,
+    }));
 
-      return column && scopeId ? `${column}.eq.${scopeId}` : null;
-    }),
-  );
+  if (relationshipScopes.length === 0) {
+    return { data: [], error: null };
+  }
 
-  const loadInScopeProfileIds = async (): Promise<{
-    ids: string[];
-    error: string | null;
-  }> => {
-    if (affiliationFilters.length === 0) {
-      return { ids: [], error: null };
+  const { data, error } = await fetchAllPages<RelationshipRow>((from, to) => {
+    let query = client.rpc("get_genealogy_scoped_relationships", {
+      p_scopes: relationshipScopes,
+      p_status: status,
+    });
+
+    if (coachProfileId) {
+      query = query.eq("coach_profile_id", coachProfileId);
     }
 
-    const { data, error } = await fetchAllPages<{ id: string }>((from, to) =>
-      client
-        .from("profiles")
-        .select("id")
-        .or(affiliationFilters.join(","))
-        .is("deleted_at", null)
-        .order("id", { ascending: true })
-        .range(from, to),
-    );
+    return query.order("id", { ascending: true }).range(from, to);
+  });
 
-    return {
-      ids: data.map((row) => row.id),
-      error: error ? (error.message ?? "범위 회원을 불러오지 못했습니다.") : null,
-    };
+  return {
+    data,
+    error: error ? (error.message ?? "코칭 관계를 불러오지 못했습니다.") : null,
   };
-
-  const [exactResult, profileIdsResult] = await Promise.all([
-    fetchAllPages<RelationshipRow>((from, to) =>
-      applyRelationshipScopeFilter(buildQuery(), scopes)
-        .order("id", { ascending: true })
-        .range(from, to),
-    ),
-    loadInScopeProfileIds(),
-  ]);
-
-  if (exactResult.error || profileIdsResult.error) {
-    return {
-      data: [],
-      error:
-        exactResult.error?.message ??
-        profileIdsResult.error ??
-        "코칭 관계를 불러오지 못했습니다.",
-    };
-  }
-
-  // 범위 회원 id를 묶음(150개)으로 나눠 조회한다. 동시 요청은 최대 3묶음으로 제한해
-  // 회원 수가 많아도 DB에 한꺼번에 몰리지 않게 한다.
-  const chunkResult = await fetchAllByIdChunks<RelationshipRow>(
-    profileIdsResult.ids,
-    (chunk, from, to) => {
-      const idList = chunk.join(",");
-
-      return buildQuery()
-        .or(`coach_profile_id.in.(${idList}),coachee_profile_id.in.(${idList})`)
-        .order("id", { ascending: true })
-        .range(from, to);
-    },
-  );
-
-  if (chunkResult.error) {
-    return {
-      data: [],
-      error: chunkResult.error.message ?? "코칭 관계를 불러오지 못했습니다.",
-    };
-  }
-
-  const merged = new Map<string, RelationshipRow>();
-
-  for (const row of exactResult.data) {
-    merged.set(row.id, row);
-  }
-
-  for (const row of chunkResult.data) {
-    merged.set(row.id, row);
-  }
-
-  return { data: Array.from(merged.values()), error: null };
 }
 
 function relationshipMatchesScope(
