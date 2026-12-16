@@ -88,7 +88,7 @@ type ProfilesTable = {
 };
 
 type AiMessagesTable = {
-  insert: (values: MessageInsert) => SupabaseWriteResult;
+  insert: (values: MessageInsert[]) => SupabaseWriteResult;
   select: {
     (
       columns: "id",
@@ -127,7 +127,7 @@ type SpiritualCompanionSupabaseClient = {
 
 function jsonResponse(
   body: Record<string, unknown>,
-  status: 200 | 201 | 400 | 401 | 403 | 404 | 429 | 500,
+  status: 200 | 201 | 400 | 401 | 403 | 404 | 429 | 500 | 503,
 ) {
   return NextResponse.json(body, {
     headers: noStoreHeaders,
@@ -432,64 +432,65 @@ export async function POST(request: Request) {
 
   const provider = getAiProvider();
 
-  const { error: userMessageError } = await profileContext.supabase
-    .from("ai_companion_messages")
-    .insert({
-      content: message,
-      profile_id: profileContext.dbCurrentProfileId,
-      provider: provider.name,
-      role: "user",
-      user_local_date: userLocalDate,
-    });
+  // AI 응답을 먼저 받고, 성공했을 때만 질문과 응답을 한 번의 INSERT로 함께 저장한다.
+  // (외부 AI 실패·지연 시 질문만 저장된 상태가 남지 않도록)
+  let reply: Awaited<ReturnType<typeof provider.generateCompanionReply>>;
 
-  if (userMessageError) {
-    console.error("[SPIRITUAL_COMPANION_USER_MESSAGE_INSERT_FAILED]", {
-      code: userMessageError.code,
-      message: userMessageError.message,
+  try {
+    reply = await provider.generateCompanionReply({
+      locale,
+      maxOutputTokens,
+      userMessage: message,
+    });
+  } catch (error) {
+    console.error("[SPIRITUAL_COMPANION_PROVIDER_FAILED]", {
+      message: error instanceof Error ? error.message : "unknown",
+      provider: provider.name,
+      routeProfileId: profileContext.routeProfileId,
+    });
+    return jsonResponse(
+      {
+        message:
+          "AI 동반자가 잠시 응답하지 않습니다. 잠시 후 다시 시도해 주세요.",
+        ok: false,
+        remainingToday: Math.max(maxDailyMessages - usedToday, 0),
+      },
+      503,
+    );
+  }
+
+  const { error: insertError } = await profileContext.supabase
+    .from("ai_companion_messages")
+    .insert([
+      {
+        content: message,
+        profile_id: profileContext.dbCurrentProfileId,
+        provider: provider.name,
+        role: "user",
+        user_local_date: userLocalDate,
+      },
+      {
+        content: reply.text,
+        input_tokens: reply.inputTokens ?? null,
+        model: reply.model ?? null,
+        output_tokens: reply.outputTokens ?? null,
+        profile_id: profileContext.dbCurrentProfileId,
+        provider: provider.name,
+        role: "assistant",
+        user_local_date: userLocalDate,
+      },
+    ]);
+
+  if (insertError) {
+    console.error("[SPIRITUAL_COMPANION_MESSAGES_INSERT_FAILED]", {
+      code: insertError.code,
+      message: insertError.message,
       routeProfileId: profileContext.routeProfileId,
       dbCurrentProfileId: profileContext.dbCurrentProfileId,
     });
     return jsonResponse(
       {
-        message: "메시지를 저장할 수 없습니다.",
-        ok: false,
-      },
-      500,
-    );
-  }
-
-  const reply = await provider.generateCompanionReply({
-    locale,
-    maxOutputTokens,
-    userMessage: message,
-  });
-
-  const { error: assistantMessageError } = await profileContext.supabase
-    .from("ai_companion_messages")
-    .insert({
-      content: reply.text,
-      input_tokens: reply.inputTokens ?? null,
-      model: reply.model ?? null,
-      output_tokens: reply.outputTokens ?? null,
-      profile_id: profileContext.dbCurrentProfileId,
-      provider: provider.name,
-      role: "assistant",
-      user_local_date: userLocalDate,
-    });
-
-  if (assistantMessageError) {
-    console.error(
-      "[SPIRITUAL_COMPANION_ASSISTANT_MESSAGE_INSERT_FAILED]",
-      {
-        code: assistantMessageError.code,
-        message: assistantMessageError.message,
-        routeProfileId: profileContext.routeProfileId,
-        dbCurrentProfileId: profileContext.dbCurrentProfileId,
-      },
-    );
-    return jsonResponse(
-      {
-        message: "AI 응답을 저장할 수 없습니다.",
+        message: "대화를 저장할 수 없습니다.",
         ok: false,
       },
       500,
