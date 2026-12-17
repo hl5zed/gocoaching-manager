@@ -512,8 +512,9 @@ async function getCachedLookupRows<TRow extends { id: string }>(
   return { data: rows, error: null };
 }
 
+// DB 함수(0077) 결과는 고른 칸으로만 정렬할 수 있어 정렬 칸(updated_at, created_at)을 반드시 포함한다.
 const MOKSILGI_PLAN_LIST_COLUMNS =
-  "id, profile_id, author_name, role_label, generation_label, region_name, team_name, updated_at, period_start, period_end";
+  "id, profile_id, author_name, role_label, generation_label, region_name, team_name, updated_at, created_at, period_start, period_end";
 
 /** 기획안 조회에서 DB 함수에 함께 넘기는 검색 조건. 화면 필터(applyFilters)와 같은 기준으로 거른다. */
 export type MoksilgiPlanSearchFilters = {

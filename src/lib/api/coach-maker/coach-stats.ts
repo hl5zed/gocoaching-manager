@@ -1018,7 +1018,8 @@ export async function getCoachMakerMoksilgiDashboardSummary(
       return selectMoksilgiPlans(
         serviceClient,
         accessibleProfileIds,
-        "id, profile_id, author_name, region_name, team_name",
+        // DB 함수 결과는 고른 칸으로만 정렬할 수 있어 정렬 칸(updated_at, created_at)도 함께 고른다.
+        "id, profile_id, author_name, region_name, team_name, updated_at, created_at",
       )
         .is("deleted_at", null)
         .order("updated_at", { ascending: false })
