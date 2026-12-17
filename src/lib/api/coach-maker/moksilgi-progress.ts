@@ -676,16 +676,52 @@ async function buildDbPrefilters(
 type PlansDbPrefilters = Awaited<ReturnType<typeof buildDbPrefilters>>;
 
 type PlansFilterableQuery = {
-  in: (column: string, values: string[]) => PlansFilterableQuery;
   neq: (column: string, value: string) => PlansFilterableQuery;
   ilike: (column: string, pattern: string) => PlansFilterableQuery;
   or: (filters: string) => PlansFilterableQuery;
 };
 
+const MOKSILGI_PLAN_LIST_COLUMNS =
+  "id, profile_id, author_name, role_label, generation_label, region_name, team_name, updated_at, period_start, period_end";
+
+/**
+ * 기획안 조회의 시작점. 볼 수 있는 회원이 정해져 있으면(null이 아니면) 그 목록을
+ * DB 함수 get_moksilgi_plans_for_profiles(0077)에 요청 본문으로 넘긴다.
+ * .in("profile_id", [...])로 넘기면 목록이 요청 주소에 그대로 들어가, 범위 인원이 많을 때
+ * 주소 길이 한도에 걸린다(1,000명 ≈ 39,000자). 검색·정렬·페이지 조건은 지금처럼 결과에 붙인다.
+ *
+ * count를 주면 전체 건수도 함께 받는다. 함수 호출은 HEAD로 보내면 회원 목록이 다시 주소로 가므로
+ * head 요청을 쓰지 않는다(호출하는 쪽에서 .range(0, 0)으로 한 줄만 받는다).
+ */
+export function selectMoksilgiPlans<TColumns extends string>(
+  serviceClient: ServiceSupabaseClient,
+  accessibleProfileIds: string[] | null,
+  columns: TColumns,
+  options: { count?: "exact" } = {},
+) {
+  const tableQuery = serviceClient.from("moksilgi_plans").select(columns, options);
+
+  if (accessibleProfileIds === null) return tableQuery;
+
+  // 함수 결과도 moksilgi_plans 행이므로 표 조회와 같은 타입으로 다룬다.
+  // (함수 결과에 대한 라이브러리 타입 추론은 무겁고 열 목록을 알지 못해 여기서 좁혀 둔다.)
+  const rpcClient = serviceClient as unknown as MoksilgiPlansRpcClient;
+  return rpcClient
+    .rpc("get_moksilgi_plans_for_profiles", { p_profile_ids: accessibleProfileIds }, options)
+    .select(columns) as typeof tableQuery;
+}
+
+type MoksilgiPlansRpcClient = {
+  rpc: (
+    fn: "get_moksilgi_plans_for_profiles",
+    args: { p_profile_ids: string[] },
+    options: { count?: "exact" },
+  ) => { select: (columns: string) => unknown };
+};
+
 function applyMoksilgiPlansFiltersToQuery<T extends PlansFilterableQuery>(
   plansQuery: T,
   options: {
-    accessibleProfileIds: string[] | null;
     dbPrefilters: PlansDbPrefilters;
     teamNamePattern: string | null;
     roleLabelPattern: string | null;
@@ -696,10 +732,6 @@ function applyMoksilgiPlansFiltersToQuery<T extends PlansFilterableQuery>(
 ): T {
   // 보관(archived)된 기획안은 진행현황에서 뺀다. 같은 회원의 예전 기획안이 두 번째 줄로 나오지 않게 한다.
   let q: PlansFilterableQuery = plansQuery.neq("status", "archived");
-
-  if (options.accessibleProfileIds) {
-    q = q.in("profile_id", options.accessibleProfileIds);
-  }
 
   if (options.teamNamePattern) {
     q = q.ilike("team_name", options.teamNamePattern);
@@ -1548,7 +1580,7 @@ async function loadCoachMakerMoksilgiProgress(
     };
   }
 
-  let accessibleProfileIds: string[] | null = accessResult.profileIds;
+  const accessibleProfileIds: string[] | null = accessResult.profileIds;
   perf.mark("data.accessible_profiles", accessibleProfileIds?.length ?? -1);
   let activeRelationships: RelationshipRow[] = [];
   // broad 경로에서 전체 접근이 아닐 때만 설정. 관계 표를 메모리에서 최종 판정할 때 쓴다.
@@ -1656,33 +1688,6 @@ async function loadCoachMakerMoksilgiProgress(
     perf.mark("data.relationships_query", activeRelationships.length);
   }
 
-  // 범위 인원이 많으면 .in() 목록이 길어지므로 기획안이 있는 회원만 남긴다.
-  // 서비스 전체 기획안을 읽지 않도록, 볼 수 있는 회원 목록을 DB 함수(0060)에 넘겨 그 안에서만 찾는다.
-  if (accessibleProfileIds !== null && accessibleProfileIds.length > MAX_DB_PREFILTER_PROFILE_IDS) {
-    const ownerCandidateIds = accessibleProfileIds;
-    const { data: planOwners, error: planOwnersError } = await fetchAllPages<{
-      profile_id: string;
-    }>((from, to) =>
-      serviceClient
-        .rpc("get_moksilgi_plan_owner_ids", { p_profile_ids: ownerCandidateIds })
-        .order("profile_id", { ascending: true })
-        .range(from, to),
-    );
-
-    if (planOwnersError) {
-      return {
-        data: null,
-        error: {
-          code: "MOKSILGI_QUERY_FAILED",
-          message: "목실기 정보를 조회하는 중 오류가 발생했습니다.",
-        },
-      };
-    }
-
-    const ownerIds = new Set(planOwners.map((row) => row.profile_id));
-    accessibleProfileIds = accessibleProfileIds.filter((id) => ownerIds.has(id));
-  }
-
   const dbPrefilters = await buildDbPrefilters(serviceClient, filters);
   perf.mark("prefilter.profile_ids");
   const teamNamePattern = buildIlikePattern(filters.teamName);
@@ -1692,7 +1697,6 @@ async function loadCoachMakerMoksilgiProgress(
   const searchPattern = buildPostgrestOrIlikePattern(filters.search);
 
   const plansFilterOptions = {
-    accessibleProfileIds,
     dbPrefilters,
     teamNamePattern,
     roleLabelPattern,
@@ -1736,11 +1740,7 @@ async function loadCoachMakerMoksilgiProgress(
     const pageTo = pageFrom + requestedPagination.pageSize - 1;
     const plansSelectQuery = () =>
       applyMoksilgiPlansFiltersToQuery(
-        serviceClient
-          .from("moksilgi_plans")
-          .select(
-            "id, profile_id, author_name, role_label, generation_label, region_name, team_name, updated_at, period_start, period_end",
-          )
+        selectMoksilgiPlans(serviceClient, accessibleProfileIds, MOKSILGI_PLAN_LIST_COLUMNS)
           .is("deleted_at", null)
           .order("updated_at", { ascending: false })
           .order("created_at", { ascending: false })
@@ -1751,12 +1751,10 @@ async function loadCoachMakerMoksilgiProgress(
     const [{ count, error: countError }, plansPageResult, allPlansResult] =
       await Promise.all([
         applyMoksilgiPlansFiltersToQuery(
-          serviceClient
-            .from("moksilgi_plans")
-            .select("id", { count: "exact", head: true })
+          selectMoksilgiPlans(serviceClient, accessibleProfileIds, "id", { count: "exact" })
             .is("deleted_at", null),
           plansFilterOptions,
-        ),
+        ).range(0, 0),
         plansSelectQuery().range(pageFrom, pageTo),
         // 요약용 전체 목록: 1000행에서 잘리지 않도록 끝까지 페이징한다(정렬 마지막 키 id로 경계 안정).
         // 요약이 저장돼 있으면 읽지 않는다.
@@ -1788,11 +1786,7 @@ async function loadCoachMakerMoksilgiProgress(
     // 1000행에서 잘리지 않도록 끝까지 페이징한다(정렬 마지막 키 id로 경계 안정).
     const { data: plans, error: plansError } = await fetchAllPages<PlanRow>((from, to) =>
       applyMoksilgiPlansFiltersToQuery(
-        serviceClient
-          .from("moksilgi_plans")
-          .select(
-            "id, profile_id, author_name, role_label, generation_label, region_name, team_name, updated_at, period_start, period_end",
-          )
+        selectMoksilgiPlans(serviceClient, accessibleProfileIds, MOKSILGI_PLAN_LIST_COLUMNS)
           .is("deleted_at", null)
           .order("updated_at", { ascending: false })
           .order("created_at", { ascending: false })
