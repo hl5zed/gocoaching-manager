@@ -9,6 +9,7 @@ import type {
 } from "@/lib/api/admin/coaching-genealogy";
 import { useI18n } from "@/lib/i18n/useI18n";
 import { GenealogyAssignPanel } from "./GenealogyAssignPanel";
+import { GenealogyMapPrintReport } from "./GenealogyMapPrintReport";
 import { GenealogyMapView } from "./GenealogyMapView";
 import { GenealogyStatsPanel } from "./GenealogyStatsPanel";
 import { GenealogyTreeView } from "./GenealogyTreeView";
@@ -95,6 +96,14 @@ function getGenerationOptions(data: CoachingGenealogyData) {
   return data.generationStats.filter(
     (generation) => generation.generationNumber !== null,
   );
+}
+
+function getMapMarkerTypeFilter(
+  value: string | null,
+): "all" | "country" | "region" | "church" {
+  return value === "country" || value === "region" || value === "church"
+    ? value
+    : "all";
 }
 
 function formatPrintTimestamp(date = new Date()) {
@@ -1202,16 +1211,24 @@ export function CoachingGenealogyClient({
           </div>
         )
       ) : view === "map" ? (
-        <div id="genealogy-map-print-area">
-          <PrintReportHeader
+        <>
+          <div id="genealogy-map-print-area">
+            <PrintReportHeader
+              filterSummary={filterSummary}
+              printedAt={printedAt}
+              printedAtLabel={t("genealogy.printedAt", "출력일")}
+              printedAtPlaceholder={t("genealogy.generatedOnPrint", "인쇄 시 생성")}
+              title={t("genealogy.regionalMap", "지역별 코칭 분포 지도")}
+            />
+            <GenealogyMapView data={data} />
+          </div>
+          <GenealogyMapPrintReport
+            data={data}
             filterSummary={filterSummary}
+            markerType={getMapMarkerTypeFilter(searchParams.get("markerType"))}
             printedAt={printedAt}
-            printedAtLabel={t("genealogy.printedAt", "출력일")}
-            printedAtPlaceholder={t("genealogy.generatedOnPrint", "인쇄 시 생성")}
-            title={t("genealogy.regionalMap", "지역별 코칭 분포 지도")}
           />
-          <GenealogyMapView data={data} />
-        </div>
+        </>
       ) : view === "assign" ? (
         <GenealogyAssignPanel data={data} />
       ) : view === "history" ? (
