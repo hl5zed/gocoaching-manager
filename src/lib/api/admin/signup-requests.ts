@@ -536,6 +536,45 @@ async function recoverSignupApprovalAttempt(
   await finishSignupApprovalAttempt(client, attempt.auth_user_id, "cleaned");
 }
 
+// 같은 신청 건에 대해 이전 승인(선점 만료)이 처리 중으로 남긴 기록을 먼저 정리한다.
+// 선점은 5분, 일반 정리는 10분 뒤라서 그 사이 다시 승인하면 남은 인증 계정 때문에
+// 새 계정 생성이 "이미 등록된 이메일"로 막혔다. 지금 선점은 이번 승인 것이므로
+// 이전 승인은 더 확정될 수 없고(0074 함수는 선점 시각이 같을 때만 승인), 안전하게 정리할 수 있다.
+// 실패해도 승인 흐름은 그대로 이어 간다(남은 기록은 일반 정리 작업이 다시 본다).
+async function recoverPriorAttemptsForRequest(
+  client: SupabaseClient<Database>,
+  signupRequestId: string,
+  currentClaimedAt: string,
+) {
+  try {
+    const table = (client as unknown as SupabaseClient).from("signup_approval_attempts");
+    const { data, error } = await table
+      .select("id, signup_request_id, claimed_at, auth_user_id, profile_id, cleanup_attempts")
+      .eq("signup_request_id", signupRequestId)
+      .eq("status", "creating")
+      .neq("claimed_at", currentClaimedAt)
+      .order("created_at", { ascending: true })
+      .limit(APPROVAL_ATTEMPT_RECOVERY_BATCH);
+
+    if (error) {
+      logServerError(
+        "SIGNUP_APPROVAL_PRIOR_RECOVERY_LIST_FAILED",
+        `request ${signupRequestId}: ${error.message ?? ""}`,
+      );
+      return;
+    }
+
+    for (const attempt of (data ?? []) as SignupApprovalAttemptRow[]) {
+      await recoverSignupApprovalAttempt(client, attempt);
+    }
+  } catch (caught) {
+    logServerError(
+      "SIGNUP_APPROVAL_PRIOR_RECOVERY_FAILED",
+      caught instanceof Error ? caught.message : String(caught),
+    );
+  }
+}
+
 // 10분 넘게 처리 중으로 남은 승인 기록을 정리한다. 실패해도 호출한 화면에는 영향이 없다.
 async function recoverStaleSignupApprovalAttempts(client: SupabaseClient<Database>) {
   try {
@@ -786,6 +825,9 @@ export async function approveSignupRequest({
       },
     };
   }
+
+  // 선점이 만료된 이전 승인이 남긴 인증 계정이 있으면 먼저 정리한다.
+  await recoverPriorAttemptsForRequest(client, request.id, claimedAt);
 
   // 인증 계정 ID와 프로필 ID를 미리 정해 처리 기록에 남긴다. 계정 생성 응답이
   // 유실되거나 서버가 중간에 꺼져도 정리 작업이 어떤 계정을 지울지 알 수 있다.
