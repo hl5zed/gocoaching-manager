@@ -5,6 +5,7 @@ import { createSupabaseServiceClient } from "@/lib/supabase/service";
 import { fetchAllByIdChunks, fetchAllPages } from "@/lib/supabase/fetch-in-chunks";
 import { createApiPerformanceLogger } from "@/lib/performance";
 import { BoundedTtlCache } from "@/lib/cache/bounded-ttl-cache";
+import { InflightResults, type InflightLease } from "@/lib/cache/inflight-results";
 import { buildMoksilgiExcelSummary } from "@/lib/coaching/moksilgi-excel-rates";
 import {
   buildMoksilgiPeriodMonths,
@@ -210,6 +211,12 @@ type ProgressOverviewCacheEntry = {
 };
 
 const progressOverviewCache = new Map<string, ProgressOverviewCacheEntry>();
+// 캐시가 비었을 때 같은 키의 요약 계산이 동시에 여러 번 돌지 않도록, 진행 중인 계산을 함께 쓴다.
+const progressOverviewInflight = new InflightResults<ProgressOverviewCacheEntry>();
+
+type ProgressOverviewLeaseHolder = {
+  lease: InflightLease<ProgressOverviewCacheEntry> | null;
+};
 
 export type CoachMakerMoksilgiProgressFilters = {
   year: number;
@@ -1393,14 +1400,30 @@ function setCachedProgressOverview(
     progressOverviewCache.delete(oldestKey);
   }
 
-  progressOverviewCache.set(cacheKey, {
+  const stored: ProgressOverviewCacheEntry = {
     ...entry,
     expiresAt: now + PROGRESS_OVERVIEW_CACHE_TTL_MS,
-  });
+  };
+  progressOverviewCache.set(cacheKey, stored);
+  return stored;
 }
 
 export async function getCoachMakerMoksilgiProgress(
   filters: CoachMakerMoksilgiProgressFilters,
+): Promise<GetCoachMakerMoksilgiProgressResult> {
+  const overviewLeaseHolder: ProgressOverviewLeaseHolder = { lease: null };
+
+  try {
+    return await loadCoachMakerMoksilgiProgress(filters, overviewLeaseHolder);
+  } finally {
+    // 요약 계산을 맡았는데 중간에 오류·조기 반환으로 끝났으면, 기다리던 요청이 각자 계산하도록 풀어 준다.
+    overviewLeaseHolder.lease?.settle(null);
+  }
+}
+
+async function loadCoachMakerMoksilgiProgress(
+  filters: CoachMakerMoksilgiProgressFilters,
+  overviewLeaseHolder: ProgressOverviewLeaseHolder,
 ): Promise<GetCoachMakerMoksilgiProgressResult> {
   const perf = createApiPerformanceLogger("/coach-maker/moksilgi-progress");
   const requestedPagination = normalizePagination(filters);
@@ -1691,7 +1714,21 @@ export async function getCoachMakerMoksilgiProgress(
       })
     : null;
   // 페이지 단위 요청에서 요약이 저장돼 있으면 전체 기획안 조회·전체 성취율 계산을 건너뛴다.
-  const cachedOverview = overviewCacheKey ? getCachedProgressOverview(overviewCacheKey) : null;
+  let cachedOverview = overviewCacheKey ? getCachedProgressOverview(overviewCacheKey) : null;
+
+  if (overviewCacheKey && !cachedOverview) {
+    const inflightOverview = progressOverviewInflight.join(overviewCacheKey);
+
+    if (inflightOverview) {
+      // 같은 조건의 요약을 다른 요청이 계산 중이면 그 결과를 기다려 쓴다.
+      // 그 계산이 실패하면(null) 이 요청이 직접 계산한다.
+      const sharedOverview = await inflightOverview;
+      perf.mark("cache.progress_overview_inflight", sharedOverview ? 1 : 0);
+      if (sharedOverview) cachedOverview = sharedOverview;
+    } else {
+      overviewLeaseHolder.lease = progressOverviewInflight.lead(overviewCacheKey);
+    }
+  }
   perf.mark("cache.progress_overview", cachedOverview ? 1 : 0);
 
   if (requestedPagination.isPaginated) {
@@ -1974,11 +2011,12 @@ export async function getCoachMakerMoksilgiProgress(
     overview = buildProgressOverview(fullRows);
 
     if (overviewCacheKey) {
-      setCachedProgressOverview(overviewCacheKey, {
+      const storedOverview = setCachedProgressOverview(overviewCacheKey, {
         averageRow: summary.averageRow,
         overview,
         upToCurrentRate: summary.upToCurrentRate,
       });
+      overviewLeaseHolder.lease?.settle(storedOverview);
     }
   }
 
