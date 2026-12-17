@@ -13,6 +13,11 @@ import { GenealogyMapPrintReport } from "./GenealogyMapPrintReport";
 import { GenealogyMapView } from "./GenealogyMapView";
 import { GenealogyStatsPanel } from "./GenealogyStatsPanel";
 import { GenealogyTreeView } from "./GenealogyTreeView";
+import {
+  GenealogyTreePrintHeader,
+  GenealogyTreePrintSide,
+  GenealogyTreePrintTitle,
+} from "./GenealogyTreePrintReport";
 import { GenerationHistoryPanel } from "./GenerationHistoryPanel";
 
 type GenealogyView = "tree" | "map" | "assign" | "history";
@@ -64,24 +69,6 @@ function buildHref(searchParams: URLSearchParams, view: GenealogyView) {
 
 function getNodeLabel(node: GenealogyNode | null) {
   return node?.label ?? "선택된 회원이 없습니다.";
-}
-
-function displayValue(value: string | null) {
-  return value && value.trim().length > 0 ? value : "미지정";
-}
-
-function generationLabel(value: number | null) {
-  return value ? `${value}세대` : "미지정";
-}
-
-function countryLabel(node: GenealogyNode) {
-  if (!node.countryName) {
-    return "미지정";
-  }
-
-  return node.countryCode
-    ? `${node.countryName} (${node.countryCode})`
-    : node.countryName;
 }
 
 function getCountryOptions(data: CoachingGenealogyData) {
@@ -181,58 +168,6 @@ function PrintReportHeader({
         <p>{filterSummary}</p>
       </div>
     </div>
-  );
-}
-
-function SelectedNodePrintPanel({
-  selectedNode,
-}: {
-  selectedNode: GenealogyNode | null;
-}) {
-  return (
-    <aside className="genealogy-print-side print-only">
-      <section className="print-card">
-        <h2>선택 노드 정보</h2>
-        {selectedNode ? (
-          <dl className="print-compact-list">
-            <div>
-              <dt>이름</dt>
-              <dd>{selectedNode.label}</dd>
-            </div>
-            <div>
-              <dt>세대</dt>
-              <dd>{generationLabel(selectedNode.generationNumber)}</dd>
-            </div>
-            <div>
-              <dt>국가</dt>
-              <dd>{countryLabel(selectedNode)}</dd>
-            </div>
-            <div>
-              <dt>계보 소속</dt>
-              <dd>{displayValue(selectedNode.churchName)}</dd>
-            </div>
-            <div>
-              <dt>그룹</dt>
-              <dd>{displayValue(selectedNode.groupName)}</dd>
-            </div>
-            <div>
-              <dt>소속 교회</dt>
-              <dd>{displayValue(selectedNode.profileChurchName)}</dd>
-            </div>
-            <div>
-              <dt>역할</dt>
-              <dd>{displayValue(selectedNode.primaryRole)}</dd>
-            </div>
-            <div>
-              <dt>코치이</dt>
-              <dd>{selectedNode.activeCoacheeCount}명</dd>
-            </div>
-          </dl>
-        ) : (
-          <p>선택된 노드 없음</p>
-        )}
-      </section>
-    </aside>
   );
 }
 
@@ -1154,12 +1089,10 @@ export function CoachingGenealogyClient({
       {view === "tree" ? (
         data.nodes.length === 0 || data.edges.length === 0 ? (
           <div id="genealogy-tree-print-area">
-            <PrintReportHeader
+            <GenealogyTreePrintHeader
+              data={data}
               filterSummary={filterSummary}
               printedAt={printedAt}
-              printedAtLabel={t("genealogy.printedAt", "출력일")}
-              printedAtPlaceholder={t("genealogy.generatedOnPrint", "인쇄 시 생성")}
-              title={t("genealogy.title", "세대별 코칭 계보도")}
             />
             <section className="rounded-md border border-line-base bg-surface-card p-8">
               <h2 className="text-xl font-semibold">
@@ -1172,12 +1105,10 @@ export function CoachingGenealogyClient({
           </div>
         ) : (
           <div id="genealogy-tree-print-area">
-            <PrintReportHeader
+            <GenealogyTreePrintHeader
+              data={data}
               filterSummary={filterSummary}
               printedAt={printedAt}
-              printedAtLabel={t("genealogy.printedAt", "출력일")}
-              printedAtPlaceholder={t("genealogy.generatedOnPrint", "인쇄 시 생성")}
-              title={t("genealogy.title", "세대별 코칭 계보도")}
             />
             <div className="genealogy-print-content grid gap-6 xl:grid-cols-[minmax(0,1fr)_380px]">
               <section className="genealogy-print-main min-h-[680px] rounded-card border border-line-base bg-surface-card p-4">
@@ -1191,6 +1122,7 @@ export function CoachingGenealogyClient({
                     {t("genealogy.currentSelection", "현재 선택")}: {getNodeLabel(selectedNode)}
                   </p>
                 </div>
+                <GenealogyTreePrintTitle />
                 <GenealogyTreeView
                   diagnostics={data.diagnostics}
                   edges={data.edges}
@@ -1206,7 +1138,7 @@ export function CoachingGenealogyClient({
               <div className="no-print">
                 <GenealogyStatsPanel data={data} selectedNode={selectedNode} />
               </div>
-              <SelectedNodePrintPanel selectedNode={selectedNode} />
+              <GenealogyTreePrintSide data={data} selectedNode={selectedNode} />
             </div>
           </div>
         )

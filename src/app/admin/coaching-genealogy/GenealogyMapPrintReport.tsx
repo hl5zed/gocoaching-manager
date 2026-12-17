@@ -40,7 +40,7 @@ const SECTION_META: Record<
 
 const SECTION_ORDER: MapMarker["markerType"][] = ["country", "region", "church"];
 
-function getGenerationColor(generationNumber: number | null) {
+export function getGenerationColor(generationNumber: number | null) {
   return generationNumber === null
     ? MISSING_GEN_COLOR
     : GEN_COLORS[generationNumber] ?? MISSING_GEN_COLOR;
@@ -50,7 +50,7 @@ function shortGenerationLabel(item: { generationNumber: number | null; label: st
   return item.generationNumber === null ? "미지정" : `G${item.generationNumber}`;
 }
 
-function formatPercent(value: number, total: number) {
+export function formatPercent(value: number, total: number) {
   if (total <= 0) {
     return "0%";
   }
@@ -59,7 +59,7 @@ function formatPercent(value: number, total: number) {
   return percent > 0 && percent < 1 ? "<1%" : `${Math.round(percent)}%`;
 }
 
-function StackedBar({
+export function StackedBar({
   items,
   height,
 }: {
