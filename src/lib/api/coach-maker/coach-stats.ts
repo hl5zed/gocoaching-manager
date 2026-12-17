@@ -2,7 +2,7 @@ import { getSession } from "@/lib/auth/getSession";
 import { getVerifiedProfileId } from "@/lib/auth/verified-identity";
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
 import { fetchAllByIdChunks, fetchAllPages } from "@/lib/supabase/fetch-in-chunks";
-import { resolveMoksilgiAccessibleProfileIds } from "./moksilgi-progress";
+import { resolveMoksilgiAccessibleProfileIds, selectMoksilgiPlans } from "./moksilgi-progress";
 import {
   DEFAULT_TIMEZONE,
   getCurrentMonthInTimezone,
@@ -322,9 +322,6 @@ function addToCountMap(map: Map<string, number>, key: string, amount = 1) {
 function hasCoachMakerFullAccess(roles: CoachMakerRoleRow[]) {
   return roles.some((role) => role.role === "super_admin");
 }
-
-// 예전 목실기 요약(getCoachMakerMoksilgiDashboardSummary)이 .in() 목록 길이 기준으로 쓴다.
-const MAX_SCOPE_PREFILTER_PROFILE_IDS = 100;
 
 /**
  * 관계 조회 DB 함수(get_scoped_active_relationships, 0060)에 넘길 범위 목록.
@@ -996,11 +993,6 @@ export async function getCoachMakerMoksilgiDashboardSummary(
   }
 
   const accessibleProfileIds = accessResult.profileIds;
-  // 범위 인원이 많으면 .in() 목록이 길어지므로 DB 필터 대신 조회 뒤 메모리에서 거른다.
-  const useDbScopeFilter =
-    accessibleProfileIds !== null &&
-    accessibleProfileIds.length <= MAX_SCOPE_PREFILTER_PROFILE_IDS * 2;
-  const accessibleProfileIdSet = accessibleProfileIds ? new Set(accessibleProfileIds) : null;
 
   if (accessibleProfileIds !== null) {
     if (accessibleProfileIds.length === 0) {
@@ -1021,16 +1013,14 @@ export async function getCoachMakerMoksilgiDashboardSummary(
   // 전체 정렬 순서를 지켜야 하므로 묶음으로 나누지 않고 페이징만 한다(마지막 정렬 키 id로 경계 안정).
   const { data: plans, error: plansError } = await fetchAllPages<MoksilgiDashboardPlanRow>(
     (from, to) => {
-      const baseQuery = serviceClient
-        .from("moksilgi_plans")
-        .select("id, profile_id, author_name, region_name, team_name")
-        .is("deleted_at", null);
-      const scopedQuery =
-        accessibleProfileIds && useDbScopeFilter
-          ? baseQuery.in("profile_id", accessibleProfileIds)
-          : baseQuery;
-
-      return scopedQuery
+      // 범위 인원 수와 관계없이 DB에서 범위를 거른다. 회원 목록은 DB 함수(0077)에 요청 본문으로
+      // 넘기므로 주소 길이 한도에 걸리지 않고, 서비스 전체 기획안을 읽지도 않는다.
+      return selectMoksilgiPlans(
+        serviceClient,
+        accessibleProfileIds,
+        "id, profile_id, author_name, region_name, team_name",
+      )
+        .is("deleted_at", null)
         .order("updated_at", { ascending: false })
         .order("created_at", { ascending: false })
         .order("id", { ascending: false })
@@ -1052,9 +1042,7 @@ export async function getCoachMakerMoksilgiDashboardSummary(
     };
   }
 
-  const planRows = ((plans ?? []) as MoksilgiDashboardPlanRow[]).filter(
-    (plan) => !accessibleProfileIdSet || accessibleProfileIdSet.has(plan.profile_id),
-  );
+  const planRows = (plans ?? []) as MoksilgiDashboardPlanRow[];
   const planIds = planRows.map((plan) => plan.id);
   const profileIds = uniqueNonNull(planRows.map((plan) => plan.profile_id));
 
