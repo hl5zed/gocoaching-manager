@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, type MouseEvent } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import type {
@@ -35,6 +35,24 @@ function getViewLabel(
   const tab = TABS.find((item) => item.value === view);
 
   return tab ? t(tab.key, tab.fallback) : t("genealogy.tree", "계보 트리");
+}
+
+const VIEW_VALUES = TABS.map((tab) => tab.value);
+
+function parseView(value: string | null): GenealogyView | null {
+  return VIEW_VALUES.includes(value as GenealogyView)
+    ? (value as GenealogyView)
+    : null;
+}
+
+function isPlainLeftClick(event: MouseEvent<HTMLAnchorElement>) {
+  return (
+    event.button === 0 &&
+    !event.metaKey &&
+    !event.ctrlKey &&
+    !event.shiftKey &&
+    !event.altKey
+  );
 }
 
 function buildHref(searchParams: URLSearchParams, view: GenealogyView) {
@@ -229,11 +247,20 @@ function PlaceholderPanel({ view }: { view: GenealogyView }) {
 
 export function CoachingGenealogyClient({
   data,
-  view,
+  view: initialView,
 }: CoachingGenealogyClientProps) {
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
+  // 탭(view)과 선택 회원(selectedNodeId)은 서버 데이터에 영향을 주지 않는다.
+  // 그래서 서버 왕복 없이 주소만 바꾸고(history.pushState), 화면은 이미 받은
+  // data로 바로 그린다. Next는 pushState를 useSearchParams에 반영하므로
+  // 뒤로/앞으로 가기도 그대로 동작한다.
+  const view = parseView(searchParams.get("view")) ?? initialView;
+
+  function pushClientParams(params: URLSearchParams) {
+    window.history.pushState(null, "", `${pathname}?${params.toString()}`);
+  }
   const { t } = useI18n();
   const [printedAt, setPrintedAt] = useState("");
   const selectedNode =
@@ -339,7 +366,7 @@ export function CoachingGenealogyClient({
     const params = new URLSearchParams(searchParams.toString());
     params.set("view", "tree");
     params.set("selectedNodeId", nodeId);
-    router.push(`${pathname}?${params.toString()}`);
+    pushClientParams(params);
   }
 
   function handlePrint(target: "tree" | "map") {
@@ -946,7 +973,7 @@ export function CoachingGenealogyClient({
             const isActive = view === tab.value;
 
             return (
-              <Link
+              <a
                 aria-current={isActive ? "page" : undefined}
                 className={`rounded-lg px-3.5 py-1.5 text-sm font-medium transition-colors ${
                   isActive
@@ -955,9 +982,22 @@ export function CoachingGenealogyClient({
                 }`}
                 href={buildHref(searchParams, tab.value)}
                 key={tab.value}
+                onClick={(event) => {
+                  // 새 탭 열기 등은 브라우저에 맡기고, 일반 클릭만 서버 왕복 없이 전환한다.
+                  if (!isPlainLeftClick(event)) {
+                    return;
+                  }
+                  event.preventDefault();
+                  if (isActive) {
+                    return;
+                  }
+                  const params = new URLSearchParams(searchParams.toString());
+                  params.set("view", tab.value);
+                  pushClientParams(params);
+                }}
               >
                 {t(tab.key, tab.fallback)}
-              </Link>
+              </a>
             );
           })}
         </nav>

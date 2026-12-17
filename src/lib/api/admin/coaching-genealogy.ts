@@ -1232,12 +1232,31 @@ async function resolveGenealogyAccess(perf?: GenealogyPerformanceLogger) {
     .neq("status", "anonymized")
     .is("deleted_at", null);
 
+  const loadRoles = (profileId: string) =>
+    supabase
+      .from("user_roles")
+      .select("role, scope_type, scope_id, expires_at")
+      .eq("profile_id", profileId)
+      .eq("status", "active")
+      .eq("is_active", true)
+      .is("deleted_at", null)
+      .or(`expires_at.is.null,expires_at.gt.${new Date().toISOString()}`);
+
+  // proxy가 검증한 프로필 ID가 있으면 프로필 확인과 역할 조회를 동시에 보낸다.
+  // (DB 왕복 1회 절약) 역할 결과는 아래에서 프로필이 확인된 뒤에만 쓴다.
+  const earlyRolesPromise = verifiedProfileId
+    ? loadRoles(verifiedProfileId)
+    : null;
+
   const { data: profile, error: profileError } = verifiedProfileId
     ? await profileQuery.eq("id", verifiedProfileId).maybeSingle()
     : await profileQuery.eq("auth_user_id", session.user.id).maybeSingle();
   perf?.mark("auth.profile_lookup", profile ? 1 : 0);
 
   if (profileError || !profile) {
+    if (earlyRolesPromise) {
+      void Promise.resolve(earlyRolesPromise).catch(() => undefined);
+    }
     return {
       ok: false as const,
       status: 403 as const,
@@ -1247,14 +1266,10 @@ async function resolveGenealogyAccess(perf?: GenealogyPerformanceLogger) {
   }
 
   const profileRecord = profile as ProfileLookupRow;
-  const { data: roles, error: roleError } = await supabase
-    .from("user_roles")
-    .select("role, scope_type, scope_id, expires_at")
-    .eq("profile_id", profileRecord.id)
-    .eq("status", "active")
-    .eq("is_active", true)
-    .is("deleted_at", null)
-    .or(`expires_at.is.null,expires_at.gt.${new Date().toISOString()}`);
+  const { data: roles, error: roleError } =
+    earlyRolesPromise && profileRecord.id === verifiedProfileId
+      ? await earlyRolesPromise
+      : await loadRoles(profileRecord.id);
   perf?.mark("auth.roles_lookup", roles?.length ?? 0);
 
   if (roleError) {
