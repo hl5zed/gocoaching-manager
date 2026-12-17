@@ -533,16 +533,13 @@ export type MoksilgiPlanSearchFilters = {
  * count를 주면 전체 건수도 함께 받는다. 함수 호출을 HEAD로 보내면 인자가 다시 주소로 가므로
  * head 요청을 쓰지 않는다(호출하는 쪽에서 .range(0, 0)으로 한 줄만 받는다).
  */
-export function selectMoksilgiPlans<TColumns extends string>(
+export function selectMoksilgiPlans(
   serviceClient: ServiceSupabaseClient,
   accessibleProfileIds: string[] | null,
-  columns: TColumns,
+  columns: string,
   options: { count?: "exact"; filters?: MoksilgiPlanSearchFilters } = {},
-) {
+): MoksilgiPlansQuery {
   const { filters = {}, ...rpcOptions } = options;
-  // 결과 타입은 표 조회와 같게 둔다(함수 결과도 moksilgi_plans 행이다). 이 표 조회는 타입을 얻으려고
-  // 만들기만 하고 보내지 않는다(await하거나 then을 부르기 전에는 요청이 나가지 않는다).
-  const typeOnlyTableQuery = serviceClient.from("moksilgi_plans").select(columns, rpcOptions);
   const rpcClient = serviceClient as unknown as MoksilgiPlansRpcClient;
 
   return rpcClient
@@ -559,7 +556,26 @@ export function selectMoksilgiPlans<TColumns extends string>(
       },
       rpcOptions,
     )
-    .select(columns) as typeof typeOnlyTableQuery;
+    .select(columns) as MoksilgiPlansQuery;
+}
+
+/**
+ * selectMoksilgiPlans의 결과. 쓰는 메서드만 적은 작은 타입이다. 행은 호출부에서 PlanRow 등으로 좁힌다.
+ *
+ * 반환 타입을 일부러 직접 적는다. supabase-js가 추론한 타입을 그대로 내보내면, TypeScript가 증분 검사
+ * (이전 빌드 기록이 있을 때, 예: Vercel 빌드 캐시)에서 이 함수의 공개 타입을 다시 계산하느라
+ * 메모리를 다 써(8GB 초과) 빌드가 "Failed to type check"로 멈춘다.
+ */
+export interface MoksilgiPlansQuery
+  extends PromiseLike<{
+    data: unknown[] | null;
+    error: { message: string } | null;
+    count: number | null;
+  }> {
+  is(column: string, value: null): MoksilgiPlansQuery;
+  neq(column: string, value: string): MoksilgiPlansQuery;
+  order(column: string, options: { ascending: boolean }): MoksilgiPlansQuery;
+  range(from: number, to: number): MoksilgiPlansQuery;
 }
 
 type MoksilgiPlansRpcClient = {
