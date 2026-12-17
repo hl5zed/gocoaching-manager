@@ -2148,11 +2148,19 @@ export type Database = {
         Args: { p_profile_ids: string[] };
         Returns: { profile_id: string }[];
       };
-      // 0077: 볼 수 있는 회원의 기획안만 돌려준다(회원 목록을 요청 본문으로 받는다). service_role 전용.
-      // 실제로는 moksilgi_plans 행 전체(SETOF)를 돌려준다. 호출부(selectMoksilgiPlans)가 표 조회와
-      // 같은 타입으로 다루므로, 타입 계산이 무거워지지 않게 여기서는 핵심 열만 적는다.
-      get_moksilgi_plans_for_profiles: {
-        Args: { p_profile_ids: string[] };
+      // 0077: 권한 범위(회원 목록 또는 전체)와 검색 조건으로 걸러 기획안을 돌려준다(인자는 요청 본문).
+      // service_role 전용. 실제로는 moksilgi_plans 행 전체(SETOF)를 돌려준다. 호출부(selectMoksilgiPlans)가
+      // 표 조회와 같은 타입으로 다루므로, 타입 계산이 무거워지지 않게 여기서는 핵심 열만 적는다.
+      get_moksilgi_plans_in_scope: {
+        Args: {
+          p_profile_ids?: string[] | null;
+          p_all_profiles?: boolean;
+          p_search?: string | null;
+          p_region_name?: string | null;
+          p_generation_label?: string | null;
+          p_team_name?: string | null;
+          p_role_label?: string | null;
+        };
         Returns: { id: string; profile_id: string }[];
       };
       get_genealogy_scoped_relationships: {

@@ -31,7 +31,6 @@ const BROAD_ACCESS_ROLES = new Set<UserRole>([
   "country_admin",
   "super_admin",
 ]);
-const MAX_DB_PREFILTER_PROFILE_IDS = 200;
 const DEFAULT_PAGE_SIZE = 20;
 const MAX_PAGE_SIZE = 50;
 const AFFILIATION_LOOKUP_CACHE_TTL_MS = 5 * 60 * 1000;
@@ -420,50 +419,6 @@ function safeText(value: string | null | undefined) {
   return trimmed && trimmed.length > 0 ? trimmed : null;
 }
 
-function escapeIlikePattern(value: string) {
-  return value.replace(/[\\%_]/g, (match) => `\\${match}`);
-}
-
-function buildIlikePattern(value: string | null | undefined) {
-  const normalized = safeText(value);
-  return normalized ? `%${escapeIlikePattern(normalized)}%` : null;
-}
-
-function buildPostgrestOrIlikePattern(value: string | null | undefined) {
-  const normalized = safeText(value);
-  if (!normalized || /[(),]/.test(normalized)) return null;
-  return `%${escapeIlikePattern(normalized)}%`;
-}
-
-function profileIdCondition(profileIds: string[]) {
-  return `profile_id.in.(${profileIds.join(",")})`;
-}
-
-function columnOrProfileCondition(
-  column: string,
-  pattern: string,
-  profileIds: string[] | null,
-) {
-  const conditions = [`${column}.ilike.${pattern}`];
-
-  if (profileIds && profileIds.length > 0) {
-    conditions.push(profileIdCondition(profileIds));
-  }
-
-  return conditions.join(",");
-}
-
-function parseGenerationFilter(value: string | null | undefined) {
-  const normalized = safeText(value);
-  if (!normalized) return null;
-
-  const match = normalized.match(/\d+/);
-  if (!match) return null;
-
-  const generation = Number.parseInt(match[0], 10);
-  return Number.isInteger(generation) && generation > 0 ? generation : null;
-}
-
 function safeNumber(value: number | null | undefined) {
   return typeof value === "number" && Number.isFinite(value) ? value : 0;
 }
@@ -557,222 +512,71 @@ async function getCachedLookupRows<TRow extends { id: string }>(
   return { data: rows, error: null };
 }
 
-function limitedProfileIds(rows: ProfileIdRow[] | null) {
-  if (!rows) return [];
-  if (rows.length > MAX_DB_PREFILTER_PROFILE_IDS) return null;
-  return rows.map((row) => row.id);
-}
-
-async function getProfileIdsBySearch(
-  serviceClient: ServiceSupabaseClient,
-  search: string | null | undefined,
-) {
-  const pattern = buildPostgrestOrIlikePattern(search);
-  if (!pattern) return null;
-
-  const { data, error } = await serviceClient
-    .from("profiles")
-    .select("id")
-    .or(
-      [
-        `display_name.ilike.${pattern}`,
-        `full_name.ilike.${pattern}`,
-        `email.ilike.${pattern}`,
-      ].join(","),
-    )
-    .is("deleted_at", null)
-    .limit(MAX_DB_PREFILTER_PROFILE_IDS + 1);
-
-  if (error) {
-    console.error("[COACH_MAKER_MOKSILGI_PROGRESS_SEARCH_PREFILTER_FAILED]", error);
-    return null;
-  }
-
-  return limitedProfileIds((data ?? []) as ProfileIdRow[]);
-}
-
-async function getProfileIdsByGeneration(
-  serviceClient: ServiceSupabaseClient,
-  generationLabel: string | null | undefined,
-) {
-  const generation = parseGenerationFilter(generationLabel);
-  if (!generation) return null;
-
-  const { data, error } = await serviceClient
-    .from("profiles")
-    .select("id")
-    .eq("generation_number", generation)
-    .is("deleted_at", null)
-    .limit(MAX_DB_PREFILTER_PROFILE_IDS + 1);
-
-  if (error) {
-    console.error("[COACH_MAKER_MOKSILGI_PROGRESS_GENERATION_PREFILTER_FAILED]", error);
-    return null;
-  }
-
-  return limitedProfileIds((data ?? []) as ProfileIdRow[]);
-}
-
-async function getProfileIdsByRegionName(
-  serviceClient: ServiceSupabaseClient,
-  regionName: string | null | undefined,
-) {
-  const pattern = buildIlikePattern(regionName);
-  if (!pattern) return null;
-
-  const { data: regions, error: regionsError } = await serviceClient
-    .from("regions")
-    .select("id")
-    .ilike("name", pattern)
-    .limit(MAX_DB_PREFILTER_PROFILE_IDS + 1);
-
-  if (regionsError) {
-    console.error("[COACH_MAKER_MOKSILGI_PROGRESS_REGION_PREFILTER_FAILED]", regionsError);
-    return null;
-  }
-
-  const regionIds = uniqueNonNull(
-    ((regions ?? []) as Array<{ id: string }>).map((region) => region.id),
-  );
-  if (regionIds.length === 0) return [];
-  if (regionIds.length > MAX_DB_PREFILTER_PROFILE_IDS) return null;
-
-  const { data: profiles, error: profilesError } = await serviceClient
-    .from("profiles")
-    .select("id")
-    .in("region_id", regionIds)
-    .is("deleted_at", null)
-    .limit(MAX_DB_PREFILTER_PROFILE_IDS + 1);
-
-  if (profilesError) {
-    console.error(
-      "[COACH_MAKER_MOKSILGI_PROGRESS_REGION_PROFILE_PREFILTER_FAILED]",
-      profilesError,
-    );
-    return null;
-  }
-
-  return limitedProfileIds((profiles ?? []) as ProfileIdRow[]);
-}
-
-async function buildDbPrefilters(
-  serviceClient: ServiceSupabaseClient,
-  filters: CoachMakerMoksilgiProgressFilters,
-) {
-  const [searchProfileIds, generationProfileIds, regionProfileIds] =
-    await Promise.all([
-      getProfileIdsBySearch(serviceClient, filters.search),
-      getProfileIdsByGeneration(serviceClient, filters.generationLabel),
-      getProfileIdsByRegionName(serviceClient, filters.regionName),
-    ]);
-
-  return {
-    searchProfileIds,
-    generationProfileIds,
-    regionProfileIds,
-  };
-}
-
-type PlansDbPrefilters = Awaited<ReturnType<typeof buildDbPrefilters>>;
-
-type PlansFilterableQuery = {
-  neq: (column: string, value: string) => PlansFilterableQuery;
-  ilike: (column: string, pattern: string) => PlansFilterableQuery;
-  or: (filters: string) => PlansFilterableQuery;
-};
-
 const MOKSILGI_PLAN_LIST_COLUMNS =
   "id, profile_id, author_name, role_label, generation_label, region_name, team_name, updated_at, period_start, period_end";
 
+/** 기획안 조회에서 DB 함수에 함께 넘기는 검색 조건. 화면 필터(applyFilters)와 같은 기준으로 거른다. */
+export type MoksilgiPlanSearchFilters = {
+  search?: string | null;
+  regionName?: string | null;
+  generationLabel?: string | null;
+  teamName?: string | null;
+  roleLabel?: string | null;
+};
+
 /**
- * 기획안 조회의 시작점. 볼 수 있는 회원이 정해져 있으면(null이 아니면) 그 목록을
- * DB 함수 get_moksilgi_plans_for_profiles(0077)에 요청 본문으로 넘긴다.
- * .in("profile_id", [...])로 넘기면 목록이 요청 주소에 그대로 들어가, 범위 인원이 많을 때
- * 주소 길이 한도에 걸린다(1,000명 ≈ 39,000자). 검색·정렬·페이지 조건은 지금처럼 결과에 붙인다.
+ * 기획안 조회의 시작점. DB 함수 get_moksilgi_plans_in_scope(0077)를 부른다.
+ * 볼 수 있는 회원 목록(accessibleProfileIds, null이면 전체 권한)과 검색 조건을 요청 본문(POST)으로
+ * 넘기므로, 회원이 많아도 요청 주소가 길어지지 않는다. 검색·지역·세대·팀·역할 조건도 DB 안에서
+ * 걸러져 페이지·건수가 화면 결과와 같다. 정렬·페이지·삭제·보관 조건만 결과에 붙인다.
  *
- * count를 주면 전체 건수도 함께 받는다. 함수 호출은 HEAD로 보내면 회원 목록이 다시 주소로 가므로
+ * count를 주면 전체 건수도 함께 받는다. 함수 호출을 HEAD로 보내면 인자가 다시 주소로 가므로
  * head 요청을 쓰지 않는다(호출하는 쪽에서 .range(0, 0)으로 한 줄만 받는다).
  */
 export function selectMoksilgiPlans<TColumns extends string>(
   serviceClient: ServiceSupabaseClient,
   accessibleProfileIds: string[] | null,
   columns: TColumns,
-  options: { count?: "exact" } = {},
+  options: { count?: "exact"; filters?: MoksilgiPlanSearchFilters } = {},
 ) {
-  const tableQuery = serviceClient.from("moksilgi_plans").select(columns, options);
-
-  if (accessibleProfileIds === null) return tableQuery;
-
-  // 함수 결과도 moksilgi_plans 행이므로 표 조회와 같은 타입으로 다룬다.
-  // (함수 결과에 대한 라이브러리 타입 추론은 무겁고 열 목록을 알지 못해 여기서 좁혀 둔다.)
+  const { filters = {}, ...rpcOptions } = options;
+  // 결과 타입은 표 조회와 같게 둔다(함수 결과도 moksilgi_plans 행이다). 이 표 조회는 타입을 얻으려고
+  // 만들기만 하고 보내지 않는다(await하거나 then을 부르기 전에는 요청이 나가지 않는다).
+  const typeOnlyTableQuery = serviceClient.from("moksilgi_plans").select(columns, rpcOptions);
   const rpcClient = serviceClient as unknown as MoksilgiPlansRpcClient;
+
   return rpcClient
-    .rpc("get_moksilgi_plans_for_profiles", { p_profile_ids: accessibleProfileIds }, options)
-    .select(columns) as typeof tableQuery;
+    .rpc(
+      "get_moksilgi_plans_in_scope",
+      {
+        p_profile_ids: accessibleProfileIds,
+        p_all_profiles: accessibleProfileIds === null,
+        p_search: safeText(filters.search),
+        p_region_name: safeText(filters.regionName),
+        p_generation_label: safeText(filters.generationLabel),
+        p_team_name: safeText(filters.teamName),
+        p_role_label: safeText(filters.roleLabel),
+      },
+      rpcOptions,
+    )
+    .select(columns) as typeof typeOnlyTableQuery;
 }
 
 type MoksilgiPlansRpcClient = {
   rpc: (
-    fn: "get_moksilgi_plans_for_profiles",
-    args: { p_profile_ids: string[] },
+    fn: "get_moksilgi_plans_in_scope",
+    args: {
+      p_profile_ids: string[] | null;
+      p_all_profiles: boolean;
+      p_search: string | null;
+      p_region_name: string | null;
+      p_generation_label: string | null;
+      p_team_name: string | null;
+      p_role_label: string | null;
+    },
     options: { count?: "exact" },
   ) => { select: (columns: string) => unknown };
 };
-
-function applyMoksilgiPlansFiltersToQuery<T extends PlansFilterableQuery>(
-  plansQuery: T,
-  options: {
-    dbPrefilters: PlansDbPrefilters;
-    teamNamePattern: string | null;
-    roleLabelPattern: string | null;
-    regionNamePattern: string | null;
-    generationLabelPattern: string | null;
-    searchPattern: string | null;
-  },
-): T {
-  // 보관(archived)된 기획안은 진행현황에서 뺀다. 같은 회원의 예전 기획안이 두 번째 줄로 나오지 않게 한다.
-  let q: PlansFilterableQuery = plansQuery.neq("status", "archived");
-
-  if (options.teamNamePattern) {
-    q = q.ilike("team_name", options.teamNamePattern);
-  }
-
-  if (options.roleLabelPattern) {
-    q = q.ilike("role_label", options.roleLabelPattern);
-  }
-
-  if (options.regionNamePattern && options.dbPrefilters.regionProfileIds !== null) {
-    q = q.or(
-      columnOrProfileCondition(
-        "region_name",
-        options.regionNamePattern,
-        options.dbPrefilters.regionProfileIds,
-      ),
-    );
-  }
-
-  if (options.generationLabelPattern && options.dbPrefilters.generationProfileIds !== null) {
-    q = q.or(
-      columnOrProfileCondition(
-        "generation_label",
-        options.generationLabelPattern,
-        options.dbPrefilters.generationProfileIds,
-      ),
-    );
-  }
-
-  if (options.searchPattern && options.dbPrefilters.searchProfileIds !== null) {
-    q = q.or(
-      columnOrProfileCondition(
-        "author_name",
-        options.searchPattern,
-        options.dbPrefilters.searchProfileIds,
-      ),
-    );
-  }
-
-  return q as T;
-}
 
 function average(values: number[]) {
   if (values.length === 0) return 0;
@@ -1688,21 +1492,12 @@ async function loadCoachMakerMoksilgiProgress(
     perf.mark("data.relationships_query", activeRelationships.length);
   }
 
-  const dbPrefilters = await buildDbPrefilters(serviceClient, filters);
-  perf.mark("prefilter.profile_ids");
-  const teamNamePattern = buildIlikePattern(filters.teamName);
-  const roleLabelPattern = buildIlikePattern(filters.roleLabel);
-  const regionNamePattern = buildPostgrestOrIlikePattern(filters.regionName);
-  const generationLabelPattern = buildPostgrestOrIlikePattern(filters.generationLabel);
-  const searchPattern = buildPostgrestOrIlikePattern(filters.search);
-
-  const plansFilterOptions = {
-    dbPrefilters,
-    teamNamePattern,
-    roleLabelPattern,
-    regionNamePattern,
-    generationLabelPattern,
-    searchPattern,
+  const planSearchFilters: MoksilgiPlanSearchFilters = {
+    search: filters.search,
+    regionName: filters.regionName,
+    generationLabel: filters.generationLabel,
+    teamName: filters.teamName,
+    roleLabel: filters.roleLabel,
   };
 
   let planRows: PlanRow[] = [];
@@ -1739,22 +1534,25 @@ async function loadCoachMakerMoksilgiProgress(
     const pageFrom = (requestedPagination.page - 1) * requestedPagination.pageSize;
     const pageTo = pageFrom + requestedPagination.pageSize - 1;
     const plansSelectQuery = () =>
-      applyMoksilgiPlansFiltersToQuery(
-        selectMoksilgiPlans(serviceClient, accessibleProfileIds, MOKSILGI_PLAN_LIST_COLUMNS)
-          .is("deleted_at", null)
-          .order("updated_at", { ascending: false })
-          .order("created_at", { ascending: false })
-          .order("id", { ascending: false }),
-        plansFilterOptions,
-      );
+      selectMoksilgiPlans(serviceClient, accessibleProfileIds, MOKSILGI_PLAN_LIST_COLUMNS, {
+        filters: planSearchFilters,
+      })
+        .is("deleted_at", null)
+        // 보관(archived)된 기획안은 진행현황에서 뺀다. 같은 회원의 예전 기획안이 두 번째 줄로 나오지 않게 한다.
+        .neq("status", "archived")
+        .order("updated_at", { ascending: false })
+        .order("created_at", { ascending: false })
+        .order("id", { ascending: false });
 
     const [{ count, error: countError }, plansPageResult, allPlansResult] =
       await Promise.all([
-        applyMoksilgiPlansFiltersToQuery(
-          selectMoksilgiPlans(serviceClient, accessibleProfileIds, "id", { count: "exact" })
-            .is("deleted_at", null),
-          plansFilterOptions,
-        ).range(0, 0),
+        selectMoksilgiPlans(serviceClient, accessibleProfileIds, "id", {
+          count: "exact",
+          filters: planSearchFilters,
+        })
+          .is("deleted_at", null)
+          .neq("status", "archived")
+          .range(0, 0),
         plansSelectQuery().range(pageFrom, pageTo),
         // 요약용 전체 목록: 1000행에서 잘리지 않도록 끝까지 페이징한다(정렬 마지막 키 id로 경계 안정).
         // 요약이 저장돼 있으면 읽지 않는다.
@@ -1785,14 +1583,15 @@ async function loadCoachMakerMoksilgiProgress(
   } else {
     // 1000행에서 잘리지 않도록 끝까지 페이징한다(정렬 마지막 키 id로 경계 안정).
     const { data: plans, error: plansError } = await fetchAllPages<PlanRow>((from, to) =>
-      applyMoksilgiPlansFiltersToQuery(
-        selectMoksilgiPlans(serviceClient, accessibleProfileIds, MOKSILGI_PLAN_LIST_COLUMNS)
-          .is("deleted_at", null)
-          .order("updated_at", { ascending: false })
-          .order("created_at", { ascending: false })
-          .order("id", { ascending: false }),
-        plansFilterOptions,
-      ).range(from, to),
+      selectMoksilgiPlans(serviceClient, accessibleProfileIds, MOKSILGI_PLAN_LIST_COLUMNS, {
+        filters: planSearchFilters,
+      })
+        .is("deleted_at", null)
+        .neq("status", "archived")
+        .order("updated_at", { ascending: false })
+        .order("created_at", { ascending: false })
+        .order("id", { ascending: false })
+        .range(from, to),
     );
     perf.mark("data.plans_query", plans?.length ?? 0);
 
