@@ -2,7 +2,7 @@ import { getSession } from "@/lib/auth/getSession";
 import { BoundedTtlCache } from "@/lib/cache/bounded-ttl-cache";
 import { getVerifiedProfileId } from "@/lib/auth/verified-identity";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
-import { fetchAllPages } from "@/lib/supabase/fetch-in-chunks";
+import { fetchAllByIdChunks, fetchAllPages } from "@/lib/supabase/fetch-in-chunks";
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
 import type {
   CoachingRelationshipStatus,
@@ -1320,17 +1320,24 @@ async function attachCoachingChurch(
   const groupMap = new Map<string, GroupLookupRow>();
 
   if (groupIds.length > 0) {
-    const { data, error } = await client
-      .from("groups")
-      .select("id, name, church_id")
-      .in("id", groupIds);
+    // 그룹 id가 많아도 빠지지 않게 150개씩 묶어 1000행씩 끝까지 읽는다.
+    const { data, error } = await fetchAllByIdChunks<GroupLookupRow>(
+      groupIds,
+      (chunk, from, to) =>
+        client
+          .from("groups")
+          .select("id, name, church_id")
+          .in("id", chunk)
+          .order("id", { ascending: true })
+          .range(from, to),
+    );
 
     if (error) {
       console.error("[COACHING_GENEALOGY_GROUP_QUERY_FAILED]", {
         message: error.message,
       });
     } else {
-      for (const group of (data ?? []) as GroupLookupRow[]) {
+      for (const group of data) {
         groupMap.set(group.id, group);
       }
     }
@@ -1556,20 +1563,41 @@ async function loadAffiliationLookupData({
     return { data: cached, errors: {} };
   }
 
+  // id가 많아도 요청 길이·1000행 상한에 걸리지 않게 묶어서 끝까지 읽는다(빈 목록은 요청 없음).
   const [countryResult, regionResult, organizationResult, churchResult] =
     await Promise.all([
-      countryIds.length > 0
-        ? client.from("countries").select("id, name, code").in("id", countryIds)
-        : Promise.resolve({ data: [], error: null }),
-      regionIds.length > 0
-        ? client.from("regions").select("id, name").in("id", regionIds)
-        : Promise.resolve({ data: [], error: null }),
-      organizationIds.length > 0
-        ? client.from("organizations").select("id, name").in("id", organizationIds)
-        : Promise.resolve({ data: [], error: null }),
-      churchIds.length > 0
-        ? client.from("churches").select("id, name").in("id", churchIds)
-        : Promise.resolve({ data: [], error: null }),
+      fetchAllByIdChunks<CountryRow>(countryIds, (chunk, from, to) =>
+        client
+          .from("countries")
+          .select("id, name, code")
+          .in("id", chunk)
+          .order("id", { ascending: true })
+          .range(from, to),
+      ),
+      fetchAllByIdChunks<RegionRow>(regionIds, (chunk, from, to) =>
+        client
+          .from("regions")
+          .select("id, name")
+          .in("id", chunk)
+          .order("id", { ascending: true })
+          .range(from, to),
+      ),
+      fetchAllByIdChunks<NameRow>(organizationIds, (chunk, from, to) =>
+        client
+          .from("organizations")
+          .select("id, name")
+          .in("id", chunk)
+          .order("id", { ascending: true })
+          .range(from, to),
+      ),
+      fetchAllByIdChunks<NameRow>(churchIds, (chunk, from, to) =>
+        client
+          .from("churches")
+          .select("id, name")
+          .in("id", chunk)
+          .order("id", { ascending: true })
+          .range(from, to),
+      ),
     ]);
   const errors = {
     church: churchResult.error?.message,
@@ -1611,13 +1639,18 @@ async function loadAssignLookupData(client: ServiceClient): Promise<{
 
   const [{ data: roleData, error: roleError }, { data: optionData, error: optionError }] =
     await Promise.all([
-      client
-        .from("user_roles")
-        .select("profile_id, role")
-        .in("role", ["coach", "coach_maker", "coachee"])
-        .eq("status", "active")
-        .eq("is_active", true)
-        .is("deleted_at", null),
+      // 후보 역할이 1000건을 넘어도 빠지지 않게 id 순으로 끝까지 읽는다.
+      fetchAllPages<CandidateRoleRow>((from, to) =>
+        client
+          .from("user_roles")
+          .select("profile_id, role")
+          .in("role", ["coach", "coach_maker", "coachee"])
+          .eq("status", "active")
+          .eq("is_active", true)
+          .is("deleted_at", null)
+          .order("id", { ascending: true })
+          .range(from, to),
+      ),
       client
         .from("generation_options")
         .select("generation_number, label")
@@ -1636,7 +1669,7 @@ async function loadAssignLookupData(client: ServiceClient): Promise<{
     return { data: null };
   }
 
-  const candidateRoles = (roleData ?? []) as CandidateRoleRow[];
+  const candidateRoles = roleData;
   const candidateProfileIds = uniqueValues(
     candidateRoles.map((role) => role.profile_id),
   );
@@ -1663,14 +1696,20 @@ async function loadAssignLookupData(client: ServiceClient): Promise<{
     return { data };
   }
 
-  const { data: profileData, error: profileError } = await client
-    .from("profiles")
-    .select(
-      "id, email, full_name, display_name, primary_role, ministry_position, status, country_id, region_id, organization_id, church_id, group_id, generation_number",
-    )
-    .in("id", candidateProfileIds)
-    .eq("status", "active")
-    .is("deleted_at", null);
+  // 후보 id가 많아도 요청 길이·1000행 상한에 걸리지 않게 묶어서 끝까지 읽는다.
+  const { data: profileData, error: profileError } =
+    await fetchAllByIdChunks<ProfileRow>(candidateProfileIds, (chunk, from, to) =>
+      client
+        .from("profiles")
+        .select(
+          "id, email, full_name, display_name, primary_role, ministry_position, status, country_id, region_id, organization_id, church_id, group_id, generation_number",
+        )
+        .in("id", chunk)
+        .eq("status", "active")
+        .is("deleted_at", null)
+        .order("id", { ascending: true })
+        .range(from, to),
+    );
 
   if (profileError) {
     console.error("[COACHING_GENEALOGY_ASSIGN_PROFILE_QUERY_FAILED]", {
@@ -1679,25 +1718,37 @@ async function loadAssignLookupData(client: ServiceClient): Promise<{
     return { data: null };
   }
 
-  const { profiles } = await attachCoachingChurch(
-    client,
-    (profileData ?? []) as ProfileRow[],
-  );
+  const { profiles } = await attachCoachingChurch(client, profileData);
   const countryIds = uniqueValues(profiles.map((profile) => profile.country_id));
   const organizationIds = uniqueValues(
     profiles.map((profile) => profile.organization_id),
   );
   const churchIds = uniqueValues(profiles.map((profile) => profile.church_id));
   const [countryResult, organizationResult, churchResult] = await Promise.all([
-    countryIds.length > 0
-      ? client.from("countries").select("id, name, code").in("id", countryIds)
-      : Promise.resolve({ data: [], error: null }),
-    organizationIds.length > 0
-      ? client.from("organizations").select("id, name").in("id", organizationIds)
-      : Promise.resolve({ data: [], error: null }),
-    churchIds.length > 0
-      ? client.from("churches").select("id, name").in("id", churchIds)
-      : Promise.resolve({ data: [], error: null }),
+    fetchAllByIdChunks<CountryRow>(countryIds, (chunk, from, to) =>
+      client
+        .from("countries")
+        .select("id, name, code")
+        .in("id", chunk)
+        .order("id", { ascending: true })
+        .range(from, to),
+    ),
+    fetchAllByIdChunks<NameRow>(organizationIds, (chunk, from, to) =>
+      client
+        .from("organizations")
+        .select("id, name")
+        .in("id", chunk)
+        .order("id", { ascending: true })
+        .range(from, to),
+    ),
+    fetchAllByIdChunks<NameRow>(churchIds, (chunk, from, to) =>
+      client
+        .from("churches")
+        .select("id, name")
+        .in("id", chunk)
+        .order("id", { ascending: true })
+        .range(from, to),
+    ),
   ]);
 
   const hasLookupError =
@@ -2869,15 +2920,21 @@ export async function getAdminCoachingGenealogy(
       };
     }
 
-    const { data: profileData, error: profileError } = await client
-      .from("profiles")
-      .select(
-        "id, email, full_name, display_name, primary_role, ministry_position, status, country_id, region_id, organization_id, church_id, group_id, generation_number",
-      )
-      .in("id", profileIds)
-      .neq("status", "anonymized")
-      .is("deleted_at", null);
-    perf?.mark("data.profiles_query", profileData?.length ?? 0);
+    // 관계에 나오는 회원이 많아도 요청 길이·1000행 상한에 걸리지 않게 묶어서 끝까지 읽는다.
+    const { data: profileData, error: profileError } =
+      await fetchAllByIdChunks<ProfileRow>(profileIds, (chunk, from, to) =>
+        client
+          .from("profiles")
+          .select(
+            "id, email, full_name, display_name, primary_role, ministry_position, status, country_id, region_id, organization_id, church_id, group_id, generation_number",
+          )
+          .in("id", chunk)
+          .neq("status", "anonymized")
+          .is("deleted_at", null)
+          .order("id", { ascending: true })
+          .range(from, to),
+      );
+    perf?.mark("data.profiles_query", profileData.length);
 
     if (profileError) {
       console.error("[COACHING_GENEALOGY_PROFILE_QUERY_FAILED]", {
@@ -2893,9 +2950,19 @@ export async function getAdminCoachingGenealogy(
       };
     }
 
+    // 완전성 확인: 관계에 나오는데 프로필을 못 찾은 회원 수를 남긴다.
+    // 삭제·익명화된 회원은 원래 빠지므로 오류로 처리하지 않고 경고만 남긴다.
+    const missingProfileCount = profileIds.length - profileData.length;
+    if (missingProfileCount > 0) {
+      console.warn("[COACHING_GENEALOGY_PROFILE_MISSING]", {
+        missing: missingProfileCount,
+        requested: profileIds.length,
+      });
+    }
+
     const { groupMap, profiles } = await attachCoachingChurch(
       client,
-      (profileData ?? []) as ProfileRow[],
+      profileData,
     );
     perf?.mark("data.groups_query", groupMap.size);
     const profileMap = new Map(profiles.map((profile) => [profile.id, profile]));
