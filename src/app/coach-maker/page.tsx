@@ -173,118 +173,132 @@ function buildSummaryFromProgress(
   };
 }
 
-function TopSummarySection({
-  attention,
-  coachStats,
-}: {
-  attention: AttentionSummaryData;
-  coachStats: CoachMakerCoachStatsData;
-}) {
-  return (
-    <section className="mt-8 grid gap-4 md:grid-cols-2 xl:grid-cols-6">
-      <SummaryCard
-        description={<I18nText k="coachMaker.totalCoachesDescription" fallback="현재 관리 중인 코치입니다." />}
-        title={<I18nText k="coachMaker.totalCoaches" fallback="전체 코치 수" />}
-        value={`${coachStats.summary.coachCount}명`}
-      />
-      <SummaryCard
-        description={<I18nText k="coachMaker.totalCoacheesDescription" fallback="배정된 코치이입니다." />}
-        title={<I18nText k="coachMaker.totalCoachees" fallback="전체 담당 코치이 수" />}
-        value={`${coachStats.summary.assignedCoacheeCount}명`}
-      />
-      <SummaryCard
-        description={<I18nText k="coachMaker.weeklySubmittedDescription" fallback="이번 주 기록 제출 인원입니다." />}
-        title={<I18nText k="coachMaker.weeklySubmitted" fallback="이번 주 제출" />}
-        value={`${coachStats.summary.weeklySubmittedThisWeekCount}명`}
-      />
-      <SummaryCard
-        description={<I18nText k="coachMaker.weeklyMissingDescription" fallback="이번 주 확인이 필요합니다." />}
-        title={<I18nText k="coachMaker.weeklyMissing" fallback="이번 주 미제출" />}
-        value={`${coachStats.summary.weeklyMissingThisWeekCount}명`}
-      />
-      <SummaryCard
-        description={<I18nText k="coachMaker.feedbackPendingDescription" fallback="아직 피드백이 필요합니다." />}
-        title={<I18nText k="coachMaker.feedbackPending" fallback="피드백 대기" />}
-        value={`${coachStats.summary.feedbackPendingCount}개`}
-      />
-      <SummaryCard
-        description={<I18nText k="moksilgi.attentionTargetsDescription" fallback="목실기 점검이 필요합니다." />}
-        title={<I18nText k="moksilgi.attentionTargets" fallback="관심 필요 대상자" />}
-        value={`${attention.attentionCount}명`}
-        accent="strong"
-      />
-    </section>
-  );
-}
-
-function WorkQueueSection({
-  attention,
+/** 전체 규모(코치·코치이·이번 주 제출)를 한 줄로 보여 준다. 처리할 일은 TodaySection에서 따로 보여 준다. */
+function OverviewStrip({
   coachStats,
   year,
 }: {
-  attention: AttentionSummaryData;
   coachStats: CoachMakerCoachStatsData;
   year: number;
 }) {
-  const cards = [
+  const items: Array<{ label: ReactNode; value: string }> = [
     {
-      action: "미제출 확인",
-      description: "주간 기록 목록에서 미제출 상태를 확인합니다.",
-      href: "/coach/weekly-logs",
-      title: "미제출 인원",
-      value: `${coachStats.summary.weeklyMissingThisWeekCount}명`,
+      label: <I18nText k="coachMaker.totalCoaches" fallback="전체 코치 수" />,
+      value: `${coachStats.summary.coachCount}명`,
     },
     {
-      action: "피드백 확인",
-      description: "주간 기록 목록에서 피드백이 필요한 기록을 확인합니다.",
-      href: "/coach/weekly-logs",
-      title: "피드백 대기",
-      value: `${coachStats.summary.feedbackPendingCount}개`,
+      label: <I18nText k="coachMaker.totalCoachees" fallback="전체 담당 코치이 수" />,
+      value: `${coachStats.summary.assignedCoacheeCount}명`,
     },
     {
-      action: "목실기 현황 보기",
-      description: "성취율이 낮은 대상자를 먼저 봅니다.",
-      href: "#quick-check",
-      title: "관심 필요 대상자",
-      value: `${attention.attentionCount}명`,
+      label: <I18nText k="coachMaker.weeklySubmitted" fallback="이번 주 제출" />,
+      value: `${coachStats.summary.weeklySubmittedThisWeekCount}명`,
     },
   ];
 
   return (
-    <section className="mt-8 rounded-card border border-line-base bg-surface-card p-6">
+    <section
+      aria-label="전체 현황"
+      className="mt-8 flex flex-wrap items-center gap-x-6 gap-y-3 rounded-card border border-line-base bg-surface-card px-4 py-3 sm:px-6"
+    >
+      {items.map((item, index) => (
+        <div className="flex items-baseline gap-2" key={index}>
+          <span className="text-sm text-ink-muted">{item.label}</span>
+          <span className="text-lg font-semibold text-ink-strong">{item.value}</span>
+        </div>
+      ))}
+      <p className="text-xs text-ink-faint sm:ml-auto">
+        이번 주 {coachStats.weekRange.start} ~ {coachStats.weekRange.end} · 목실기 {year}년 기준
+      </p>
+    </section>
+  );
+}
+
+/** 처리할 일: 숫자와 버튼을 한 칸에 둔다. 0이면 회색, 1 이상이면 주황색으로 강조한다. */
+function TodaySection({
+  attention,
+  coachStats,
+}: {
+  attention: AttentionSummaryData;
+  coachStats: CoachMakerCoachStatsData;
+}) {
+  const cards = [
+    {
+      action: "미제출 확인",
+      count: coachStats.summary.weeklyMissingThisWeekCount,
+      description: "이번 주 주간 기록을 아직 내지 않은 인원입니다.",
+      href: "/coach/weekly-logs",
+      title: "이번 주 미제출",
+      unit: "명",
+    },
+    {
+      action: "피드백 확인",
+      count: coachStats.summary.feedbackPendingCount,
+      description: "코치의 피드백을 기다리는 기록입니다.",
+      href: "/coach/weekly-logs",
+      title: "피드백 대기",
+      unit: "개",
+    },
+    {
+      action: "대상자 보기",
+      count: attention.attentionCount,
+      description: "현재 월까지 목실기 성취율이 50% 미만입니다.",
+      href: "#quick-check",
+      title: "관심 필요 대상자",
+      unit: "명",
+    },
+  ];
+
+  return (
+    <section className="mt-6 rounded-card border border-line-base bg-surface-card p-4 sm:p-6">
       <div>
-        <p className="text-sm font-medium text-ink-faint">
-          오늘/이번 주 처리 필요
-        </p>
-        <h2 className="mt-1 text-xl font-semibold text-ink-strong">
-          우선 확인할 작업
-        </h2>
+        <p className="text-sm font-medium text-ink-faint">오늘/이번 주 처리 필요</p>
+        <h2 className="mt-1 text-xl font-semibold text-ink-strong">오늘 할 일</h2>
       </div>
-      <div className="mt-5 grid gap-4 md:grid-cols-2 xl:grid-cols-4">
-        {cards.map((card) => (
-          <article
-            className="min-w-0 rounded-card border border-line-base bg-surface-app p-4"
-            key={card.title}
-          >
-            <p className="text-sm font-medium text-ink-faint">{card.title}</p>
-            <p className="mt-2 text-3xl font-semibold text-ink-strong">
-              {card.value}
-            </p>
-            <p className="mt-2 text-sm leading-6 text-ink-muted">
-              {card.description}
-            </p>
-            <Link
-              className="mt-4 inline-flex min-h-10 w-full justify-center rounded-md border border-line-base bg-surface-card px-3 py-2 text-sm font-semibold text-ink-base hover:bg-surface-sunken sm:w-auto"
-              href={card.href}
+      <div className="mt-5 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        {cards.map((card) => {
+          const needsAction = card.count > 0;
+          return (
+            <article
+              className={`flex min-w-0 flex-col rounded-card border p-4 ${
+                needsAction
+                  ? "border-amber-200 bg-amber-50"
+                  : "border-line-base bg-surface-app"
+              }`}
+              key={card.title}
             >
-              {card.action}
-            </Link>
-          </article>
-        ))}
+              <p
+                className={`text-sm font-medium ${
+                  needsAction ? "text-amber-800" : "text-ink-faint"
+                }`}
+              >
+                {card.title}
+              </p>
+              <p
+                className={`mt-2 text-3xl font-semibold ${
+                  needsAction ? "text-amber-900" : "text-ink-faint"
+                }`}
+              >
+                {card.count}
+                {card.unit}
+              </p>
+              <p className="mt-2 flex-1 text-sm leading-6 text-ink-muted">
+                {needsAction ? card.description : "지금 처리할 항목이 없습니다."}
+              </p>
+              <Link
+                className={`mt-4 inline-flex min-h-10 w-full justify-center rounded-md border px-3 py-2 text-sm font-semibold sm:w-auto ${
+                  needsAction
+                    ? "border-amber-300 bg-surface-card text-amber-900 hover:bg-amber-100"
+                    : "border-line-base bg-surface-card text-ink-muted hover:bg-surface-sunken"
+                }`}
+                href={card.href}
+              >
+                {card.action}
+              </Link>
+            </article>
+          );
+        })}
         <ActionMemoTaskSummary />
-      </div>
-      <div className="mt-4 text-sm text-ink-faint">
-        목실기 기준 연도: {year}
       </div>
     </section>
   );
@@ -613,7 +627,7 @@ function MoksilgiSummarySection({
           />
         </p>
       ) : (
-        <div className="mt-6 grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+        <div className="mt-6 grid gap-4 md:grid-cols-3">
           <SummaryCard
             description={<I18nText k="moksilgi.totalTargetsDescription" fallback="현재 확인 가능한 대상자입니다." />}
             title={<I18nText k="moksilgi.totalTargets" fallback="전체 대상자 수" />}
@@ -625,11 +639,7 @@ function MoksilgiSummarySection({
             value={formatPercent(data.upToCurrentRate)}
             accent="strong"
           />
-          <SummaryCard
-            description={<I18nText k="moksilgi.attentionTargetsDescription" fallback="먼저 살펴볼 대상자입니다." />}
-            title={<I18nText k="moksilgi.attentionTargets" fallback="관심 필요 대상자 수" />}
-            value={attention.attentionCount}
-          />
+          {/* 관심 필요 대상자 수는 '오늘 할 일'에서 보여 주므로 여기서는 빼고 미입력만 둔다. */}
           <SummaryCard
             description={<I18nText k="moksilgi.missingTargetsDescription" fallback="기록 확인이 필요합니다." />}
             title={<I18nText k="moksilgi.missingTargets" fallback="미입력 대상자 수" />}
@@ -641,82 +651,35 @@ function MoksilgiSummarySection({
   );
 }
 
-function QuickLinksSection({
+/** 머리글 아래 바로가기 버튼 줄. 계보도는 최고관리자에게만 보여 준다. */
+function QuickLinksBar({
   canAccessAdminGenealogy,
+  year,
 }: {
   canAccessAdminGenealogy: boolean;
+  year: number;
 }) {
-  const cards: Array<{
-    description: string;
-    href?: string;
-    title: string;
-  }> = [
-    {
-      description: "담당 코치이와 코칭 기록을 확인합니다.",
-      href: "/coach",
-      title: "나의 코칭 관리",
-    },
-    {
-      description: "전체 목실기 월별 성취율을 확인합니다.",
-      href: "/coach-maker/moksilgi-progress",
-      title: "전체 목실기 성취 현황",
-    },
-    {
-      description: canAccessAdminGenealogy
-        ? "코칭 관계와 세대별 계층 구조를 관리자 권한으로 확인합니다."
-        : "관리자 권한에서 제공됩니다.",
-      href: canAccessAdminGenealogy ? "/admin/coaching-genealogy" : undefined,
-      title: "세대별 계층 계보도",
-    },
-    {
-      description: "후속 관리 메모를 확인하고 작성합니다.",
-      href: "#action-memos",
-      title: "관리 액션 메모",
-    },
+  const links: Array<{ href: string; title: string }> = [
+    { href: "/coach", title: "나의 코칭 관리" },
+    { href: `/coach-maker/moksilgi-progress?year=${year}`, title: "전체 목실기 성취 현황" },
+    ...(canAccessAdminGenealogy
+      ? [{ href: "/admin/coaching-genealogy", title: "세대별 계층 계보도" }]
+      : []),
+    { href: "#action-memos", title: "관리 액션 메모" },
   ];
 
   return (
-    <section className="mt-8 rounded-card border border-line-base bg-surface-card p-4 sm:p-6">
-      <div>
-        <p className="text-sm font-medium text-ink-faint">주요 기능</p>
-        <h2 className="mt-1 text-xl font-semibold text-ink-strong">
-          바로가기
-        </h2>
-      </div>
-      <div className="mt-5 grid gap-4 md:grid-cols-2 xl:grid-cols-4">
-        {cards.map((card) =>
-          card.href ? (
-            <Link
-              className="min-w-0 rounded-card border border-line-base bg-surface-app p-5 transition hover:border-line-base hover:bg-surface-card"
-              href={card.href}
-              key={card.title}
-            >
-              <h3 className="font-semibold text-ink-strong">{card.title}</h3>
-              <p className="mt-2 text-sm leading-6 text-ink-muted">
-                {card.description}
-              </p>
-            </Link>
-          ) : (
-            <div
-              aria-disabled="true"
-              className="min-w-0 cursor-default select-none rounded-md border border-dashed border-line-base bg-surface-sunken/80 p-5 text-ink-faint"
-              key={card.title}
-            >
-              <div className="flex flex-wrap items-center gap-2">
-                <h3 className="font-semibold text-ink-base">{card.title}</h3>
-                <span className="rounded-full border border-line-base bg-surface-card px-2 py-0.5 text-xs font-medium text-ink-faint">
-                  준비 중
-                </span>
-              </div>
-              <p className="mt-2 text-sm leading-6">{card.description}</p>
-              <p className="mt-1 text-xs text-ink-faint">
-                현재 권한에서는 사용할 수 없습니다.
-              </p>
-            </div>
-          ),
-        )}
-      </div>
-    </section>
+    <nav aria-label="바로가기" className="mt-6 flex flex-wrap gap-2">
+      {links.map((link) => (
+        <Link
+          className="inline-flex min-h-10 items-center rounded-full border border-line-base bg-surface-card px-4 py-2 text-sm font-medium text-ink-base hover:bg-surface-sunken"
+          href={link.href}
+          key={link.title}
+        >
+          {link.title}
+        </Link>
+      ))}
+    </nav>
   );
 }
 
@@ -806,16 +769,17 @@ export default async function CoachMakerPage() {
           </section>
         ) : (
           <>
+            <QuickLinksBar
+              canAccessAdminGenealogy={canAccessAdminGenealogy}
+              year={dashboardYear}
+            />
+
             {coachStatsResult.data ? (
               <>
-                <TopSummarySection
+                <OverviewStrip coachStats={coachStatsResult.data} year={dashboardYear} />
+                <TodaySection
                   attention={attention}
                   coachStats={coachStatsResult.data}
-                />
-                <WorkQueueSection
-                  attention={attention}
-                  coachStats={coachStatsResult.data}
-                  year={dashboardYear}
                 />
               </>
             ) : coachStatsResult.error ? (
@@ -823,6 +787,11 @@ export default async function CoachMakerPage() {
                 {coachStatsResult.error.message}
               </section>
             ) : null}
+
+            <QuickCheckSection
+              attention={attention}
+              year={dashboardYear}
+            />
 
             <MemberRecordsSection
               errorMessage={
@@ -834,11 +803,6 @@ export default async function CoachMakerPage() {
               year={dashboardYear}
             />
 
-            <QuickCheckSection
-              attention={attention}
-              year={dashboardYear}
-            />
-
             {coachStatsResult.data ? (
               <CoachStatsSection data={coachStatsResult.data} />
             ) : null}
@@ -847,7 +811,6 @@ export default async function CoachMakerPage() {
               attention={attention}
               data={summaryData}
             />
-            <QuickLinksSection canAccessAdminGenealogy={canAccessAdminGenealogy} />
             <ActionMemoDrafts
               attentionTargets={attention.attentionRows.map((item) => ({
                 region: item.row.region_name,
