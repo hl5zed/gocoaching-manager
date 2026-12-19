@@ -180,6 +180,7 @@ export function MoksilgiMonthlyRecordForm({
   year,
   month,
   embedded = false,
+  annualTargetLocked = false,
 }: {
   // embedded일 때는 상위 영역 form이 저장하므로 사용하지 않는다.
   action?: (formData: FormData) => void | Promise<void>;
@@ -188,6 +189,8 @@ export function MoksilgiMonthlyRecordForm({
   year: number;
   month: number;
   embedded?: boolean;
+  /** 제출·승인된 목실기: 년 목표량은 기획안 화면에서만 수정(읽기 전용으로 표시) */
+  annualTargetLocked?: boolean;
 }) {
   // 영역 단위 일괄 저장 시 세부 목표별 입력을 구분하기 위해 이름 앞에 세부 목표 ID를 붙인다.
   const fieldName = (name: string) =>
@@ -368,12 +371,23 @@ export function MoksilgiMonthlyRecordForm({
             <I18nText k="myCoaching.moksilgi.monthly.annualTarget" fallback="년 목표량" />
           </span>
           <input
-            className={INPUT_CLASS}
+            aria-readonly={annualTargetLocked || undefined}
+            className={
+              annualTargetLocked
+                ? `${INPUT_CLASS} cursor-not-allowed bg-surface-app text-ink-muted`
+                : INPUT_CLASS
+            }
             defaultValue={detailGoal.annual_target ?? ""}
             name={fieldName("annual_target")}
+            readOnly={annualTargetLocked}
             step="any"
             type="number"
           />
+          {annualTargetLocked ? (
+            <span className="mt-1 block text-xs text-ink-muted">
+              제출·승인된 목실기는 기획안 화면에서 수정합니다.
+            </span>
+          ) : null}
         </label>
       </div>
 

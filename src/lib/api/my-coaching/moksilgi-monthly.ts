@@ -18,6 +18,7 @@ type ErrorCode =
   | "MOKSILGI_QUERY_FAILED"
   | "VALIDATION_FAILED"
   | "SAVE_FAILED"
+  | "ANNUAL_TARGET_LOCKED"
   | "NOT_FOUND";
 type SafeError = { code: ErrorCode; message: string };
 
@@ -25,8 +26,16 @@ type PostgrestErrorLike = { code?: string; message?: string; details?: string };
 type IdRow = { id: string };
 type PlanRow = Pick<
   Tables<"moksilgi_plans">,
-  "id" | "profile_id" | "title" | "period_start" | "period_end" | "author_name"
+  "id" | "profile_id" | "title" | "period_start" | "period_end" | "author_name" | "version_type"
 >;
+
+/**
+ * 제출·승인된 기획안은 월별 실적 화면에서 년 목표량을 바꿀 수 없다(코드 검토 07, 0079).
+ * 바꾸려면 기획안 화면에서 고친다(버전 증가·승인 해제 흐름).
+ */
+export function isMoksilgiAnnualTargetLocked(versionType: string | null | undefined): boolean {
+  return versionType === "submitted" || versionType === "approved";
+}
 
 export type MoksilgiMonthlyRecord = Pick<
   Tables<"moksilgi_monthly_records">,
@@ -227,7 +236,7 @@ function markMonthlyPerf(stage: MonthlyPerfStage, durationMs: number) {
 async function getOwnedPlan(client: ServiceClient, profileId: string) {
   return client
     .from("moksilgi_plans")
-    .select("id, profile_id, title, period_start, period_end, author_name")
+    .select("id, profile_id, title, period_start, period_end, author_name, version_type")
     .eq("profile_id", profileId)
     .eq("status", "active")
     .is("deleted_at", null)
@@ -297,6 +306,8 @@ export async function getMyMoksilgiMonthly(
       period_start: string | null;
       period_end: string | null;
       author_name: string | null;
+      /** 년 목표량 잠금(제출·승인) 판단용. 없으면 잠그지 않은 것으로 본다(DB 함수가 다시 확인). */
+      version_type?: string | null;
     } | null;
   },
 ): Promise<GetMyMoksilgiMonthlyResult> {
@@ -688,7 +699,7 @@ export type SaveMyMoksilgiMonthlyAreaRecordsInput = {
 /**
  * 한 영역의 세부 목표 기록을 한 번에 저장한다.
  * 로그인·기획안·세부 목표 확인은 한 번만 하고, 기록 저장·년 목표량 수정·월별 요약 계산은
- * DB 함수 save_my_moksilgi_monthly_area_records(0062) 하나의 트랜잭션으로 처리한다.
+ * DB 함수 save_my_moksilgi_monthly_area_records(0062·0064·0079) 하나의 트랜잭션으로 처리한다.
  * 하나라도 실패하면 아무것도 저장되지 않는다.
  */
 export async function saveMyMoksilgiMonthlyAreaRecords(
@@ -761,6 +772,15 @@ export async function saveMyMoksilgiMonthlyAreaRecords(
   markMonthlyPerf("monthly.save.upsert", performance.now() - saveStartedAt);
 
   if (error) {
+    if (error.message.includes("MOKSILGI_ANNUAL_TARGET_LOCKED")) {
+      return {
+        ok: false,
+        error: {
+          code: "ANNUAL_TARGET_LOCKED",
+          message: "제출·승인된 목실기의 년 목표량은 기획안 화면에서 수정하세요.",
+        },
+      };
+    }
     console.error("[MOKSILGI_MONTHLY_AREA_SAVE_FAILED]", error.message);
     return { ok: false, error: { code: "SAVE_FAILED", message: "월별 기록을 저장할 수 없습니다." } };
   }
@@ -873,7 +893,11 @@ export async function saveMyMoksilgiMonthlyRecord(
   // 년 목표량(annual_target) 수정 — 폼에서 유효한 값이 오면 목표에 반영(연간 기준 달성률의 분모).
   // detail은 위에서 사용자 plan 소속임을 검증했으므로 안전하게 업데이트한다.
   const annualTargetInput = numberOrNull(formData.get("annual_target"));
-  if (annualTargetInput !== null && annualTargetInput >= 0) {
+  if (
+    annualTargetInput !== null &&
+    annualTargetInput >= 0 &&
+    !isMoksilgiAnnualTargetLocked(ownedPlan.version_type)
+  ) {
     await detailGoalTable(context.serviceClient)
       .update({ annual_target: annualTargetInput, updated_at: now })
       .eq("id", detail.id)

@@ -20,6 +20,7 @@ import { ProgressBar } from "@/components/ui/ProgressBar";
 import { I18nText } from "@/lib/i18n/I18nProvider";
 import {
   getMyMoksilgiMonthly,
+  isMoksilgiAnnualTargetLocked,
   saveMyMoksilgiMonthlyAreaRecords,
   type MoksilgiMonthlyArea,
   type MoksilgiMonthlySummary,
@@ -183,7 +184,10 @@ async function saveMonthlyAreaRecordsAction(formData: FormData) {
     : "";
 
   if (failed) {
-    redirect(`${base}&error=save${areaQuery}`);
+    const errorKey = result?.ok === false && result.error.code === "ANNUAL_TARGET_LOCKED"
+      ? "annual_locked"
+      : "save";
+    redirect(`${base}&error=${errorKey}${areaQuery}`);
   }
 
   redirect(`${base}&saved=1${areaQuery}`);
@@ -419,7 +423,7 @@ export default async function MoksilgiMonthlyPage({
     verifiedProfileId
       ? supabase
           .from("moksilgi_plans")
-          .select("id, profile_id, title, period_start, period_end, author_name")
+          .select("id, profile_id, title, period_start, period_end, author_name, version_type")
           .eq("profile_id", verifiedProfileId)
           .eq("status", "active")
           .is("deleted_at", null)
@@ -477,7 +481,9 @@ export default async function MoksilgiMonthlyPage({
     preloadedPlan: trustedPreloadedPlan,
   });
   const saved = firstParam(params.saved) === "1";
-  const error = firstParam(params.error) === "save";
+  const errorParam = firstParam(params.error);
+  const annualLockedError = errorParam === "annual_locked";
+  const error = errorParam === "save" || annualLockedError;
   const openAreaId = firstParam(params.area) ?? "";
 
   if (!result.ok && result.error.code === "UNAUTHORIZED") {
@@ -757,11 +763,14 @@ export default async function MoksilgiMonthlyPage({
                       ) : null}
                       {openAreaId === area.id && error ? (
                         <p className="rounded-control border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
-                          일부 또는 전체 기록을 저장하지 못했습니다. 입력 내용을 확인한 뒤 다시 저장하세요.
+                          {annualLockedError
+                            ? "제출·승인된 목실기라 년 목표량을 바꿀 수 없어 저장하지 않았습니다. 년 목표량은 기획안 화면에서 수정하세요."
+                            : "일부 또는 전체 기록을 저장하지 못했습니다. 입력 내용을 확인한 뒤 다시 저장하세요."}
                         </p>
                       ) : null}
                       {areaGoals.map((goal) => (
                         <MoksilgiMonthlyRecordForm
+                          annualTargetLocked={isMoksilgiAnnualTargetLocked(plan?.version_type)}
                           detailGoal={goal}
                           embedded
                           key={goal.id}
