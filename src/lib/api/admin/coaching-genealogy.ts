@@ -1499,12 +1499,12 @@ type AffiliationLookupData = {
 
 const ASSIGN_LOOKUP_CACHE_TTL_MS = 3 * 60 * 1000;
 const AFFILIATION_LOOKUP_CACHE_TTL_MS = 3 * 60 * 1000;
-let assignLookupCache:
-  | {
-      data: AssignLookupData;
-      expiresAt: number;
-    }
-  | null = null;
+const ASSIGN_LOOKUP_CACHE_MAX_ENTRIES = 200;
+// 배정 후보는 관리 범위마다 다르므로 범위별로 나눠 저장한다("all"은 최고관리자·global).
+const assignLookupCache = new BoundedTtlCache<AssignLookupData>({
+  maxEntries: ASSIGN_LOOKUP_CACHE_MAX_ENTRIES,
+  ttlMs: ASSIGN_LOOKUP_CACHE_TTL_MS,
+});
 const AFFILIATION_LOOKUP_CACHE_MAX_ENTRIES = 200;
 const affiliationLookupCache = new BoundedTtlCache<AffiliationLookupData>({
   maxEntries: AFFILIATION_LOOKUP_CACHE_MAX_ENTRIES,
@@ -1628,26 +1628,180 @@ async function loadAffiliationLookupData({
   return { data, errors: {} };
 }
 
-async function loadAssignLookupData(client: ServiceClient): Promise<{
-  data: AssignLookupData | null;
-}> {
-  const now = Date.now();
+/** 0082 함수가 돌려주는 회원 행: 프로필 칸 + 활성 후보 역할(coach·coach_maker·coachee) */
+type ScopedProfileRpcRow = {
+  id: string;
+  email: string | null;
+  full_name: string | null;
+  display_name: string | null;
+  primary_role: UserRole | null;
+  ministry_position: string | null;
+  status: string;
+  country_id: string | null;
+  region_id: string | null;
+  organization_id: string | null;
+  church_id: string | null;
+  group_id: string | null;
+  generation_number: number | null;
+  candidate_roles: UserRole[];
+};
 
-  if (assignLookupCache && assignLookupCache.expiresAt > now) {
-    return { data: assignLookupCache.data };
+type GenealogyRpcScopes =
+  | { kind: "all" }
+  | { kind: "scoped"; scopes: { scope_type: ScopeType; scope_id: string }[] };
+
+/**
+ * DB 함수(0061·0082)에 넘길 범위. 최고관리자·global은 전체,
+ * 그 밖에는 scope_id가 있는 범위만 넘긴다(loadRelationshipsForScopes와 같은 기준).
+ */
+function toGenealogyRpcScopes(scopes: AuthRoleScope[]): GenealogyRpcScopes {
+  if (
+    scopes.some(
+      (scope) => scope.role === "super_admin" || scope.scope_type === "global",
+    )
+  ) {
+    return { kind: "all" };
   }
 
-  const [{ data: roleData, error: roleError }, { data: optionData, error: optionError }] =
+  return {
+    kind: "scoped",
+    scopes: scopes.flatMap((scope) =>
+      scope.scope_type !== "global" && scope.scope_id
+        ? [{ scope_type: scope.scope_type, scope_id: scope.scope_id }]
+        : [],
+    ),
+  };
+}
+
+function toProfileRow(row: ScopedProfileRpcRow): ProfileRow {
+  return {
+    id: row.id,
+    email: row.email,
+    full_name: row.full_name,
+    display_name: row.display_name,
+    primary_role: row.primary_role,
+    ministry_position: row.ministry_position,
+    status: row.status,
+    country_id: row.country_id,
+    region_id: row.region_id,
+    organization_id: row.organization_id,
+    church_id: row.church_id,
+    group_id: row.group_id,
+    generation_number: row.generation_number,
+  };
+}
+
+type CountedPageResult = PromiseLike<{
+  data: unknown;
+  error: { message?: string } | null;
+  count: number | null;
+}>;
+
+/**
+ * 1000행씩 끝까지 읽고, 첫 요청에서 받은 전체 건수와 읽은 건수를 비교한다.
+ * 다르면(중간에 잘렸거나 읽는 사이 데이터가 바뀜) 오류로 돌려 불완전한 결과를 쓰지 않게 한다.
+ * fetchPage 안의 쿼리는 고유 칸(id)으로 정렬해야 한다.
+ */
+async function fetchAllRowsWithCountCheck<TRow>(
+  fetchPage: (from: number, to: number, withCount: boolean) => CountedPageResult,
+  pageSize: number = 1000,
+): Promise<{ data: TRow[]; error: string | null }> {
+  const rows: TRow[] = [];
+  let expectedCount: number | null = null;
+
+  for (let from = 0; ; from += pageSize) {
+    const withCount = from === 0;
+    const { data, error, count } = await fetchPage(from, from + pageSize - 1, withCount);
+
+    if (error) {
+      return { data: [], error: error.message ?? "데이터를 불러오지 못했습니다." };
+    }
+
+    if (withCount) {
+      expectedCount = count;
+    }
+
+    const page = (data ?? []) as TRow[];
+    rows.push(...page);
+    if (page.length < pageSize) break;
+  }
+
+  if (expectedCount !== null && rows.length !== expectedCount) {
+    return {
+      data: [],
+      error: `조회 건수가 맞지 않습니다(전체 ${expectedCount}건, 받은 ${rows.length}건).`,
+    };
+  }
+
+  return { data: rows, error: null };
+}
+
+/** 관계(0061 기준)에 나오는 코치·코치이 프로필과 활성 후보 역할을 DB 함수(0082)로 읽는다. */
+async function loadRelationshipProfiles({
+  client,
+  scopes,
+  status,
+}: {
+  client: ServiceClient;
+  scopes: AuthRoleScope[];
+  status: CoachingRelationshipStatus;
+}): Promise<{ data: ScopedProfileRpcRow[]; error: string | null }> {
+  const rpcScopes = toGenealogyRpcScopes(scopes);
+
+  if (rpcScopes.kind === "scoped" && rpcScopes.scopes.length === 0) {
+    return { data: [], error: null };
+  }
+
+  return fetchAllRowsWithCountCheck<ScopedProfileRpcRow>((from, to, withCount) =>
+    client
+      .rpc(
+        "get_genealogy_relationship_profiles",
+        {
+          p_scopes: rpcScopes.kind === "all" ? null : rpcScopes.scopes,
+          p_status: status,
+        },
+        withCount ? { count: "exact" } : undefined,
+      )
+      .order("id", { ascending: true })
+      .range(from, to),
+  );
+}
+
+async function loadAssignLookupData(
+  client: ServiceClient,
+  accessScopes: AuthRoleScope[],
+): Promise<{
+  data: AssignLookupData | null;
+}> {
+  const rpcScopes = toGenealogyRpcScopes(accessScopes);
+  const cacheKey =
+    rpcScopes.kind === "all"
+      ? "all"
+      : JSON.stringify(
+          rpcScopes.scopes
+            .map((scope) => `${scope.scope_type}:${scope.scope_id}`)
+            .sort(),
+        );
+  const cached = assignLookupCache.get(cacheKey);
+
+  if (cached) {
+    return { data: cached };
+  }
+
+  const [
+    { data: candidateRows, error: candidateError },
+    { data: optionData, error: optionError },
+  ] =
     await Promise.all([
-      // 후보 역할이 1000건을 넘어도 빠지지 않게 id 순으로 끝까지 읽는다.
-      fetchAllPages<CandidateRoleRow>((from, to) =>
+      // 범위 안 활성 후보 프로필과 역할을 DB 함수(0082) 한 번으로 끝까지 읽고 건수를 확인한다.
+      // 범위가 비어 있으면 DB가 빈 결과를 돌려준다.
+      fetchAllRowsWithCountCheck<ScopedProfileRpcRow>((from, to, withCount) =>
         client
-          .from("user_roles")
-          .select("profile_id, role")
-          .in("role", ["coach", "coach_maker", "coachee"])
-          .eq("status", "active")
-          .eq("is_active", true)
-          .is("deleted_at", null)
+          .rpc(
+            "get_genealogy_assign_candidates",
+            { p_scopes: rpcScopes.kind === "all" ? null : rpcScopes.scopes },
+            withCount ? { count: "exact" } : undefined,
+          )
           .order("id", { ascending: true })
           .range(from, to),
       ),
@@ -1661,17 +1815,16 @@ async function loadAssignLookupData(client: ServiceClient): Promise<{
         .order("generation_number", { ascending: true }),
     ]);
 
-  if (roleError || optionError) {
+  if (candidateError || optionError) {
     console.error("[COACHING_GENEALOGY_ASSIGN_LOOKUP_FAILED]", {
+      candidates: candidateError,
       generationOptions: optionError?.message,
-      roles: roleError?.message,
     });
     return { data: null };
   }
 
-  const candidateRoles = roleData;
-  const candidateProfileIds = uniqueValues(
-    candidateRoles.map((role) => role.profile_id),
+  const candidateRoles: CandidateRoleRow[] = candidateRows.flatMap((row) =>
+    row.candidate_roles.map((role) => ({ profile_id: row.id, role })),
   );
   const generationOptions = ((optionData ?? []) as GenerationOptionRow[]).map(
     (option) => ({
@@ -1680,7 +1833,7 @@ async function loadAssignLookupData(client: ServiceClient): Promise<{
     }),
   );
 
-  if (candidateProfileIds.length === 0) {
+  if (candidateRows.length === 0) {
     const data: AssignLookupData = {
       candidateRoles,
       churches: [],
@@ -1689,36 +1842,14 @@ async function loadAssignLookupData(client: ServiceClient): Promise<{
       organizations: [],
       profiles: [],
     };
-    assignLookupCache = {
-      data,
-      expiresAt: now + ASSIGN_LOOKUP_CACHE_TTL_MS,
-    };
+    assignLookupCache.set(cacheKey, data);
     return { data };
   }
 
-  // 후보 id가 많아도 요청 길이·1000행 상한에 걸리지 않게 묶어서 끝까지 읽는다.
-  const { data: profileData, error: profileError } =
-    await fetchAllByIdChunks<ProfileRow>(candidateProfileIds, (chunk, from, to) =>
-      client
-        .from("profiles")
-        .select(
-          "id, email, full_name, display_name, primary_role, ministry_position, status, country_id, region_id, organization_id, church_id, group_id, generation_number",
-        )
-        .in("id", chunk)
-        .eq("status", "active")
-        .is("deleted_at", null)
-        .order("id", { ascending: true })
-        .range(from, to),
-    );
-
-  if (profileError) {
-    console.error("[COACHING_GENEALOGY_ASSIGN_PROFILE_QUERY_FAILED]", {
-      message: profileError.message,
-    });
-    return { data: null };
-  }
-
-  const { profiles } = await attachCoachingChurch(client, profileData);
+  const { profiles } = await attachCoachingChurch(
+    client,
+    candidateRows.map(toProfileRow),
+  );
   const countryIds = uniqueValues(profiles.map((profile) => profile.country_id));
   const organizationIds = uniqueValues(
     profiles.map((profile) => profile.organization_id),
@@ -1775,10 +1906,7 @@ async function loadAssignLookupData(client: ServiceClient): Promise<{
 
   if (!hasLookupError) {
     // Assignment lookup data can lag behind affiliation/profile/generation changes by up to 3 minutes.
-    assignLookupCache = {
-      data,
-      expiresAt: now + ASSIGN_LOOKUP_CACHE_TTL_MS,
-    };
+    assignLookupCache.set(cacheKey, data);
   }
 
   return { data };
@@ -1790,6 +1918,8 @@ async function loadAssignData({
   candidateRelationships = activeRelationships,
   client,
   filters,
+  relationshipAffiliations = null,
+  relationshipCandidateProfiles = [],
 }: {
   accessScopes: AuthRoleScope[];
   activeRelationships: RelationshipRow[];
@@ -1797,8 +1927,15 @@ async function loadAssignData({
   candidateRelationships?: RelationshipRow[];
   client: ServiceClient;
   filters: GenealogyFilters;
+  /** 관계 회원의 소속 이름(국가·기관·교회). 범위 밖 코치·코치이 이름 표시용 */
+  relationshipAffiliations?: AffiliationLookupData | null;
+  /**
+   * 관계에 나오는 회원 중 활성 후보 역할이 있는 활성 회원.
+   * 후보 목록이 범위로 줄어도 배정 관계 표의 코치·코치이 이름이 예전(전체 후보 기준)과 같게 나오도록 쓴다.
+   */
+  relationshipCandidateProfiles?: ProfileRow[];
 }): Promise<GenealogyAssignData> {
-  const { data: lookupData } = await loadAssignLookupData(client);
+  const { data: lookupData } = await loadAssignLookupData(client, accessScopes);
 
   if (!lookupData) {
     return {
@@ -1825,12 +1962,20 @@ async function loadAssignData({
   }
 
   const profiles = lookupData.profiles;
-  const profileMap = new Map(profiles.map((profile) => [profile.id, profile]));
+  const profileMap = new Map(
+    [...relationshipCandidateProfiles, ...profiles].map((profile) => [
+      profile.id,
+      profile,
+    ]),
+  );
 
   const { countryMap, organizationMap, churchMap } = getLookupMaps(
-    lookupData.countries,
-    lookupData.organizations,
-    lookupData.churches,
+    [...(relationshipAffiliations?.countries ?? []), ...lookupData.countries],
+    [
+      ...(relationshipAffiliations?.organizations ?? []),
+      ...lookupData.organizations,
+    ],
+    [...(relationshipAffiliations?.churches ?? []), ...lookupData.churches],
   );
   const rolesByProfile = new Map<string, UserRole[]>();
 
@@ -2887,19 +3032,6 @@ export async function getAdminCoachingGenealogy(
     const candidateRelationships: RelationshipRow[] = relationshipData;
     perf?.mark("data.relationships_query", relationships.length);
 
-    const assignData = await loadAssignData({
-      accessScopes: access.scopes,
-      activeRelationships: relationships,
-      candidateRelationships,
-      client,
-      filters,
-    });
-    perf?.mark(
-      "data.assign_data",
-      assignData.coaches.length +
-        assignData.coachees.length +
-        assignData.relationships.length,
-    );
     const profileIds = uniqueValues(
       relationships.flatMap((relationship) => [
         relationship.coach_profile_id,
@@ -2908,6 +3040,19 @@ export async function getAdminCoachingGenealogy(
     );
 
     if (profileIds.length === 0) {
+      const assignData = await loadAssignData({
+        accessScopes: access.scopes,
+        activeRelationships: relationships,
+        candidateRelationships,
+        client,
+        filters,
+      });
+      perf?.mark(
+        "data.assign_data",
+        assignData.coaches.length +
+          assignData.coachees.length +
+          assignData.relationships.length,
+      );
       const data = emptyData(filters);
       perf?.mark("build.complete", 0);
 
@@ -2920,25 +3065,23 @@ export async function getAdminCoachingGenealogy(
       };
     }
 
-    // 관계에 나오는 회원이 많아도 요청 길이·1000행 상한에 걸리지 않게 묶어서 끝까지 읽는다.
-    const { data: profileData, error: profileError } =
-      await fetchAllByIdChunks<ProfileRow>(profileIds, (chunk, from, to) =>
-        client
-          .from("profiles")
-          .select(
-            "id, email, full_name, display_name, primary_role, ministry_position, status, country_id, region_id, organization_id, church_id, group_id, generation_number",
-          )
-          .in("id", chunk)
-          .neq("status", "anonymized")
-          .is("deleted_at", null)
-          .order("id", { ascending: true })
-          .range(from, to),
-      );
+    // 관계 회원 프로필을 관계와 같은 범위 기준의 DB 함수(0082)로 한 번에 읽고 건수를 확인한다.
+    // 함수는 범위 안 전체 관계의 회원을 주므로, 계보에는 선택한 코치의 관계 회원만 쓴다.
+    const { data: relationshipProfileRows, error: profileError } =
+      await loadRelationshipProfiles({
+        client,
+        scopes: access.scopes,
+        status: filters.status,
+      });
+    const profileIdSet = new Set(profileIds);
+    const profileData = relationshipProfileRows.filter(
+      (row) => profileIdSet.has(row.id) && row.status !== "anonymized",
+    );
     perf?.mark("data.profiles_query", profileData.length);
 
     if (profileError) {
       console.error("[COACHING_GENEALOGY_PROFILE_QUERY_FAILED]", {
-        message: profileError.message,
+        message: profileError,
       });
       return {
         ok: false,
@@ -2962,7 +3105,10 @@ export async function getAdminCoachingGenealogy(
 
     const { groupMap, profiles } = await attachCoachingChurch(
       client,
-      profileData,
+      profileData.map(toProfileRow),
+    );
+    const candidateRoleCountById = new Map(
+      profileData.map((row) => [row.id, row.candidate_roles.length]),
     );
     perf?.mark("data.groups_query", groupMap.size);
     const profileMap = new Map(profiles.map((profile) => [profile.id, profile]));
@@ -3006,6 +3152,26 @@ export async function getAdminCoachingGenealogy(
         },
       };
     }
+
+    const assignData = await loadAssignData({
+      accessScopes: access.scopes,
+      activeRelationships: relationships,
+      candidateRelationships,
+      client,
+      filters,
+      relationshipAffiliations: affiliationData,
+      relationshipCandidateProfiles: profiles.filter(
+        (profile) =>
+          profile.status === "active" &&
+          (candidateRoleCountById.get(profile.id) ?? 0) > 0,
+      ),
+    });
+    perf?.mark(
+      "data.assign_data",
+      assignData.coaches.length +
+        assignData.coachees.length +
+        assignData.relationships.length,
+    );
 
     const countryMap = new Map(
       affiliationData.countries.map((country) => [country.id, country]),

@@ -2176,6 +2176,44 @@ export type Database = {
           updated_at: string;
         }[];
       };
+      get_genealogy_assign_candidates: {
+        Args: { p_scopes: Json };
+        Returns: {
+          id: string;
+          email: string | null;
+          full_name: string | null;
+          display_name: string | null;
+          primary_role: UserRole | null;
+          ministry_position: string | null;
+          status: ProfileStatus;
+          country_id: string | null;
+          region_id: string | null;
+          organization_id: string | null;
+          church_id: string | null;
+          group_id: string | null;
+          generation_number: number | null;
+          candidate_roles: UserRole[];
+        }[];
+      };
+      get_genealogy_relationship_profiles: {
+        Args: { p_scopes: Json; p_status: string };
+        Returns: {
+          id: string;
+          email: string | null;
+          full_name: string | null;
+          display_name: string | null;
+          primary_role: UserRole | null;
+          ministry_position: string | null;
+          status: ProfileStatus;
+          country_id: string | null;
+          region_id: string | null;
+          organization_id: string | null;
+          church_id: string | null;
+          group_id: string | null;
+          generation_number: number | null;
+          candidate_roles: UserRole[];
+        }[];
+      };
       change_individual_coach: {
         Args: {
           p_relationship_id: string;
