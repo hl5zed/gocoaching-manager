@@ -116,8 +116,9 @@ function PlaceTable({
   totalProfiles: number;
 }) {
   const meta = SECTION_META[markerType];
-  const placeCount =
-    markerType === "church" ? items.filter((marker) => marker.id).length : items.length;
+  // 곳 수는 화면 버튼과 같이 미지정(id 없음)을 뺀다. 미지정 줄은 표 맨 아래에 순위 없이 둔다.
+  const placeCount = items.filter((marker) => marker.id).length;
+  const hasUnassigned = items.some((marker) => !marker.id);
   const showChurchCount = markerType === "region";
 
   return (
@@ -127,7 +128,10 @@ function PlaceTable({
           {meta.title}
           <span className="gmr-count">{placeCount}곳</span>
         </h2>
-        <span className="gmr-note">{meta.note}</span>
+        <span className="gmr-note">
+          {meta.note}
+          {hasUnassigned ? " · 미지정은 맨 아래" : ""}
+        </span>
       </div>
       <table className="gmr-table">
         <thead>
@@ -146,7 +150,7 @@ function PlaceTable({
         <tbody>
           {items.map((marker, index) => (
             <tr key={`${marker.markerType}-${marker.id ?? marker.name}`}>
-              <td className="gmr-col-rank">{index + 1}</td>
+              <td className="gmr-col-rank">{marker.id ? index + 1 : "–"}</td>
               <td className="gmr-col-name">
                 <strong className={marker.id ? undefined : "gmr-muted"}>
                   {marker.name}
@@ -199,7 +203,9 @@ export function GenealogyMapPrintReport({
         .filter((marker) => marker.markerType === type)
         .sort(
           (a, b) =>
-            b.profileCount - a.profileCount || a.name.localeCompare(b.name, "ko"),
+            Number(a.id === null) - Number(b.id === null) ||
+            b.profileCount - a.profileCount ||
+            a.name.localeCompare(b.name, "ko"),
         );
       const totalProfiles = items.reduce((sum, marker) => sum + marker.profileCount, 0);
       return { type, items, totalProfiles };

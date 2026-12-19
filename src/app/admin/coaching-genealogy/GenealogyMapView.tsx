@@ -1,37 +1,34 @@
 "use client";
 
-import { useMemo } from "react";
 import Link from "next/link";
-import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { GenealogyPlaceCards } from "./GenealogyPlaceCards";
+import { usePathname, useSearchParams } from "next/navigation";
 import type {
   CoachingGenealogyData,
-  GenerationBreakdownItem,
+  GenealogyNode,
   MapMarker,
 } from "@/lib/api/admin/coaching-genealogy";
+import {
+  GenealogyPlaceTable,
+  GenerationMixBar,
+  PLACE_TYPES,
+  PLACE_TYPE_LABELS,
+  countNamedPlaces,
+  generationMixText,
+  type PlaceType,
+} from "./GenealogyPlaceTable";
+import { GenealogySummaryBand } from "./GenealogyTreeListView";
+
+// 지역 현황 탭: 요약 띠 + 국가·지역·교회 전환 표 + 선택 항목 패널.
+// 인쇄는 GenealogyMapPrintReport가 따로 맡는다(이 화면은 인쇄에서 숨김).
+// 표 종류는 주소의 placeType에 둔다. markerType은 인쇄 보고서가 읽으므로 건드리지 않아
+// 화면에서 어느 표를 보든 인쇄에는 국가·지역·교회가 모두 나온다.
 
 type GenealogyMapViewProps = {
   data: CoachingGenealogyData;
 };
 
-type MarkerTypeFilter = "all" | "country" | "region" | "church";
-
-function getMarkerTypeLabel(markerType: MapMarker["markerType"]) {
-  if (markerType === "country") {
-    return "국가";
-  }
-
-  if (markerType === "region") {
-    return "지역";
-  }
-
-  return "교회";
-}
-
-function formatGenerationBreakdown(items: GenerationBreakdownItem[]) {
-  return items.length > 0
-    ? items.map((item) => `${item.label} ${item.profileCount}명`).join(" / ")
-    : "세대 정보 없음";
+function parsePlaceType(value: string | null): PlaceType {
+  return value === "region" || value === "church" ? value : "country";
 }
 
 function buildTreeHref(searchParams: URLSearchParams, marker: MapMarker | null) {
@@ -39,6 +36,7 @@ function buildTreeHref(searchParams: URLSearchParams, marker: MapMarker | null) 
   params.set("view", "tree");
   params.delete("selectedMarkerId");
   params.delete("selectedMarkerType");
+  params.delete("placeType");
 
   if (marker?.id && marker.markerType === "country") {
     params.set("countryId", marker.id);
@@ -48,7 +46,7 @@ function buildTreeHref(searchParams: URLSearchParams, marker: MapMarker | null) 
     params.set("regionId", marker.id);
   }
 
-  // 지역 현황 교회 카드는 본인 소속 교회 기준이라 같은 기준의 필터로 넘긴다.
+  // 지역 현황 교회는 본인 소속 교회 기준이라 같은 기준의 필터로 넘긴다.
   if (marker?.id && marker.markerType === "church") {
     params.set("profileChurchId", marker.id);
   }
@@ -56,212 +54,246 @@ function buildTreeHref(searchParams: URLSearchParams, marker: MapMarker | null) 
   return `/admin/coaching-genealogy?${params.toString()}`;
 }
 
-function MarkerDetail({
+/** 국가·교회는 회원 정보로 이름 목록을 만든다. 지역은 회원 정보에 지역 값이 없어 만들 수 없다. */
+function membersOf(marker: MapMarker, nodes: GenealogyNode[]): GenealogyNode[] | null {
+  if (marker.markerType === "country") {
+    return nodes.filter((node) => node.countryId === marker.id);
+  }
+
+  if (marker.markerType === "church") {
+    return nodes.filter((node) => node.profileChurchId === marker.id);
+  }
+
+  return null;
+}
+
+function SelectedPlacePanel({
   marker,
+  nodes,
   searchParams,
 }: {
   marker: MapMarker | null;
+  nodes: GenealogyNode[];
   searchParams: URLSearchParams;
 }) {
   if (!marker) {
     return (
-      <div className="rounded-card border border-line-base bg-surface-card p-5">
-        <h2 className="text-lg font-semibold">선택 항목</h2>
-        <p className="mt-3 text-sm text-ink-muted">
-          국가·지역·교회 카드를 선택하면 상세 통계가 표시됩니다.
+      <section className="rounded-card border border-line-base bg-surface-card p-4">
+        <p className="text-xs font-medium text-ink-faint">선택 항목</p>
+        <p className="mt-2 rounded-md bg-surface-app p-3 text-sm text-ink-muted">
+          표에서 줄을 누르면 인원, 세대 구성, 회원 이름이 여기에 표시됩니다.
         </p>
-      </div>
+      </section>
     );
   }
 
+  const members = membersOf(marker, nodes);
+  const sortedMembers = members
+    ? [...members].sort(
+        (a, b) =>
+          (a.generationNumber ?? 99) - (b.generationNumber ?? 99) ||
+          a.label.localeCompare(b.label, "ko"),
+      )
+    : null;
+
   return (
-    <div className="rounded-card border border-line-base bg-surface-card p-5">
-      <div className="flex items-start justify-between gap-3">
-        <div>
-          <p className="text-sm font-medium text-ink-faint">
-            {getMarkerTypeLabel(marker.markerType)}
-          </p>
-          <h2 className="mt-1 text-lg font-semibold">{marker.name}</h2>
-        </div>
-        <span className="rounded-full border border-line-base bg-surface-app px-2.5 py-1 text-xs font-medium text-ink-muted">
-          {marker.code ?? "코드 없음"}
-        </span>
+    <section className="rounded-card border border-line-base bg-surface-card p-4">
+      <p className="text-xs font-medium text-ink-faint">
+        선택한 {PLACE_TYPE_LABELS[marker.markerType]}
+      </p>
+      <p className="mt-1 break-words text-lg font-semibold text-ink-strong">
+        {marker.name}
+        {marker.code ? (
+          <span className="ml-1.5 rounded bg-surface-app px-1.5 align-middle text-xs font-normal text-ink-muted">
+            {marker.code}
+          </span>
+        ) : null}
+      </p>
+      <div className="mt-2">
+        <GenerationMixBar height="h-2" marker={marker} />
+        <p className="mt-1 text-xs text-ink-muted">{generationMixText(marker)}</p>
       </div>
 
-      <dl className="mt-4 space-y-2 text-sm">
-        <div className="flex justify-between gap-3">
-          <dt className="text-ink-faint">전체 프로필 수</dt>
-          <dd className="font-medium">{marker.profileCount}명</dd>
-        </div>
-        <div className="flex justify-between gap-3">
-          <dt className="text-ink-faint">코치 수</dt>
-          <dd className="font-medium">{marker.coachCount}명</dd>
-        </div>
-        <div className="flex justify-between gap-3">
-          <dt className="text-ink-faint">코치이 수</dt>
-          <dd className="font-medium">{marker.coacheeCount}명</dd>
-        </div>
-        <div className="flex justify-between gap-3">
-          <dt className="text-ink-faint">활성 관계 수</dt>
-          <dd className="font-medium">{marker.relationshipCount}개</dd>
-        </div>
+      <dl className="mt-3 text-sm">
+        {[
+          { label: "인원", value: `${marker.profileCount}명` },
+          { label: "코치", value: `${marker.coachCount}명` },
+          { label: "코치이", value: `${marker.coacheeCount}명` },
+          { label: "활성 관계", value: `${marker.relationshipCount}건` },
+          ...(marker.markerType === "region" && marker.churchCount !== undefined
+            ? [{ label: "교회", value: `${marker.churchCount}곳` }]
+            : []),
+        ].map((row) => (
+          <div className="flex justify-between gap-3 border-b border-line-soft py-1.5 last:border-b-0" key={row.label}>
+            <dt className="text-ink-faint">{row.label}</dt>
+            <dd className="font-medium text-ink-strong">{row.value}</dd>
+          </div>
+        ))}
       </dl>
 
-      <p className="mt-4 rounded-md bg-surface-app p-3 text-sm text-ink-muted">
-        {formatGenerationBreakdown(marker.generationBreakdown)}
-      </p>
+      {sortedMembers ? (
+        <div className="mt-3">
+          <p className="text-xs font-medium text-ink-faint">회원 {sortedMembers.length}명</p>
+          {sortedMembers.length > 0 ? (
+            <ul className="mt-1 flex flex-wrap gap-1">
+              {sortedMembers.map((node) => (
+                <li
+                  className="rounded bg-surface-app px-1.5 py-0.5 text-xs text-ink-base"
+                  key={node.id}
+                >
+                  {node.label}
+                  <span className="ml-1 text-ink-faint">
+                    {node.generationNumber ? `G${node.generationNumber}` : "G?"}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="mt-1 text-xs text-ink-muted">계보에 표시된 회원이 없습니다.</p>
+          )}
+        </div>
+      ) : (
+        <p className="mt-3 text-xs text-ink-muted">
+          지역별 회원 이름은 계보 트리에서 확인할 수 있습니다.
+        </p>
+      )}
 
-      <Link
-        className="mt-4 inline-flex rounded-control bg-navy-900 px-4 py-2 text-sm font-medium text-white"
-        href={buildTreeHref(searchParams, marker)}
-      >
-        트리로 보기
-      </Link>
-    </div>
+      {marker.id ? (
+        <Link
+          className="mt-3 block rounded-md border border-line-base px-3 py-2 text-center text-sm font-medium text-ink-base hover:bg-surface-app"
+          href={buildTreeHref(searchParams, marker)}
+        >
+          계보 트리에서 보기
+        </Link>
+      ) : null}
+    </section>
   );
 }
 
 export function GenealogyMapView({ data }: GenealogyMapViewProps) {
-  const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
-  const markerType = (searchParams.get("markerType") ??
-    "all") as MarkerTypeFilter;
+  const placeType = parsePlaceType(searchParams.get("placeType"));
   const selectedMarkerId = searchParams.get("selectedMarkerId");
   const selectedMarkerType = searchParams.get("selectedMarkerType");
-  const markerTypeFilteredMarkers = useMemo(
-    () =>
-      data.mapMarkers.filter(
-        (marker) => markerType === "all" || marker.markerType === markerType,
-      ),
-    [data.mapMarkers, markerType],
-  );
+  const placeMarkers = data.mapMarkers.filter((marker) => marker.markerType === placeType);
   const selectedMarker =
     data.mapMarkers.find(
       (marker) =>
-        marker.id === selectedMarkerId &&
+        selectedMarkerId !== null &&
+        (marker.id ?? "") === selectedMarkerId &&
         marker.markerType === selectedMarkerType,
     ) ?? null;
+  // 비중은 인쇄 보고서와 같이 이 표 인원 합계 기준(표 안의 %를 더하면 100%).
+  const totalProfiles = placeMarkers.reduce((sum, marker) => sum + marker.profileCount, 0);
+  const unassignedCountry = data.mapMarkers
+    .filter((marker) => marker.markerType === "country" && !marker.id)
+    .reduce((sum, marker) => sum + marker.profileCount, 0);
+  const unassignedChurch = data.mapMarkers
+    .filter((marker) => marker.markerType === "church" && !marker.id)
+    .reduce((sum, marker) => sum + marker.profileCount, 0);
 
-  function updateMapFilter(key: string, value: string) {
+  // 표 종류·선택은 서버 데이터와 무관하므로 서버 왕복 없이 주소만 바꾼다.
+  function pushParams(update: (params: URLSearchParams) => void) {
     const params = new URLSearchParams(searchParams.toString());
-
-    if (value) {
-      params.set(key, value);
-    } else {
-      params.delete(key);
-    }
-
     params.set("view", "map");
-    params.delete("selectedMarkerId");
-    params.delete("selectedMarkerType");
-    router.push(`${pathname}?${params.toString()}`);
+    update(params);
+    window.history.pushState(null, "", `${pathname}?${params.toString()}`);
+  }
+
+  function selectPlaceType(next: PlaceType) {
+    pushParams((params) => {
+      params.set("placeType", next);
+      params.delete("selectedMarkerId");
+      params.delete("selectedMarkerType");
+    });
   }
 
   function selectMarker(marker: MapMarker) {
-    const params = new URLSearchParams(searchParams.toString());
-    params.set("view", "map");
-    params.set("selectedMarkerId", marker.id ?? "");
-    params.set("selectedMarkerType", marker.markerType);
-    router.push(`${pathname}?${params.toString()}`);
+    pushParams((params) => {
+      params.set("selectedMarkerId", marker.id ?? "");
+      params.set("selectedMarkerType", marker.markerType);
+    });
   }
 
   return (
-    <div className="genealogy-map-print-layout grid gap-6 xl:grid-cols-[minmax(0,1fr)_380px]">
-      <section className="map-screen-map-section rounded-card border border-line-base bg-surface-card p-5">
-        <div className="map-screen-filter mb-5 flex flex-wrap items-end gap-4">
-          <div className="min-w-44">
-            <label
-              className="block text-sm font-medium text-ink-muted"
-              htmlFor="marker-type-filter"
+    <div className="space-y-4">
+      <GenealogySummaryBand data={data} />
+
+      <div className="genealogy-map-print-layout grid grid-cols-[minmax(0,1fr)] items-start gap-4 xl:grid-cols-[minmax(0,1fr)_320px]">
+        <section className="map-screen-map-section min-w-0 rounded-card border border-line-base bg-surface-card p-4">
+          <div className="mb-3 flex items-start justify-between gap-3">
+            <div className="min-w-0 flex-1">
+              <h2 className="text-xl font-semibold">지역 현황</h2>
+              <p className="mt-1 text-sm text-ink-muted">
+                국가·지역·교회별 인원과 세대 구성입니다. 줄을 누르면 오른쪽에 상세 정보가 나옵니다.
+              </p>
+            </div>
+            <div
+              aria-label="표 종류"
+              className="flex flex-none overflow-hidden rounded-md border border-line-base text-sm"
+              role="group"
             >
-              마커 표시 기준
-            </label>
-            <select
-              className="mt-2 w-full rounded-md border border-line-base bg-surface-card px-3 py-2 text-sm"
-              id="marker-type-filter"
-              onChange={(event) =>
-                updateMapFilter("markerType", event.target.value)
-              }
-              value={markerType}
-            >
-              <option value="all">전체</option>
-              <option value="country">국가</option>
-              <option value="region">지역</option>
-              <option value="church">교회</option>
-            </select>
-          </div>
-        </div>
-
-        {data.mapMarkers.length === 0 ? (
-          <div className="rounded-md border border-line-base bg-surface-app p-8 text-ink-muted">
-            표시할 국가·지역·교회 데이터가 없습니다.
-          </div>
-        ) : (
-          <GenealogyPlaceCards
-            formatGenerationBreakdown={formatGenerationBreakdown}
-            getMarkerTypeLabel={getMarkerTypeLabel}
-            markers={markerTypeFilteredMarkers}
-            summaryMarkers={data.mapMarkers}
-            onSelectMarker={selectMarker}
-            selectedMarkerId={selectedMarkerId}
-            selectedMarkerType={selectedMarkerType}
-          />
-        )}
-      </section>
-
-      <aside className="map-screen-aside space-y-5">
-        <MarkerDetail marker={selectedMarker} searchParams={searchParams} />
-
-        <section className="rounded-card border border-line-base bg-surface-card p-5">
-          <h2 className="text-lg font-semibold">전체 현황</h2>
-          <div className="mt-4 grid grid-cols-2 gap-3 text-sm">
-            <div className="rounded-md border border-line-base bg-surface-app p-3">
-              <p className="text-ink-faint">전체 코치</p>
-              <p className="mt-1 text-xl font-semibold">
-                {data.summaryStats.totalCoaches}
-              </p>
-            </div>
-            <div className="rounded-md border border-line-base bg-surface-app p-3">
-              <p className="text-ink-faint">전체 코치이</p>
-              <p className="mt-1 text-xl font-semibold">
-                {data.summaryStats.totalCoachees}
-              </p>
-            </div>
-            <div className="rounded-md border border-line-base bg-surface-app p-3">
-              <p className="text-ink-faint">활성 관계</p>
-              <p className="mt-1 text-xl font-semibold">
-                {data.summaryStats.totalActiveRelationships}
-              </p>
-            </div>
-            <div className="rounded-md border border-line-base bg-surface-app p-3">
-              <p className="text-ink-faint">활동 국가</p>
-              <p className="mt-1 text-xl font-semibold">
-                {data.summaryStats.totalCountries}
-              </p>
-            </div>
-          </div>
-        </section>
-
-        <section className="rounded-card border border-line-base bg-surface-card p-5">
-          <h2 className="text-lg font-semibold">세대별 분포</h2>
-          <div className="mt-3 space-y-2 text-sm text-ink-base">
-            {data.generationStats.length > 0 ? (
-              data.generationStats.map((generation) => (
-                <div
-                  className="flex justify-between gap-3"
-                  key={generation.generationNumber ?? "missing"}
+              {PLACE_TYPES.map((type) => (
+                <button
+                  aria-pressed={placeType === type}
+                  className={`px-3 py-1.5 ${
+                    placeType === type
+                      ? "bg-surface-sunken font-semibold text-ink-strong"
+                      : "bg-surface-card text-ink-muted hover:bg-surface-app"
+                  }`}
+                  key={type}
+                  onClick={() => selectPlaceType(type)}
+                  type="button"
                 >
-                  <span>{generation.label}</span>
-                  <span className="font-medium">{generation.profileCount}명</span>
-                </div>
-              ))
-            ) : (
-              <p className="text-ink-muted">세대 통계가 없습니다.</p>
-            )}
+                  {PLACE_TYPE_LABELS[type]} {countNamedPlaces(data.mapMarkers, type)}
+                </button>
+              ))}
+            </div>
           </div>
+
+          {data.mapMarkers.length === 0 ? (
+            <div className="rounded-md border border-line-base bg-surface-app p-8 text-sm text-ink-muted">
+              표시할 국가·지역·교회 데이터가 없습니다.
+            </div>
+          ) : (
+            <GenealogyPlaceTable
+              key={placeType}
+              markers={placeMarkers}
+              onSelectMarker={selectMarker}
+              placeType={placeType}
+              selectedMarkerId={selectedMarkerId}
+              selectedMarkerType={selectedMarkerType}
+              totalProfiles={totalProfiles}
+            />
+          )}
         </section>
-      </aside>
+
+        <aside className="map-screen-aside space-y-4 xl:sticky xl:top-4">
+          <SelectedPlacePanel
+            marker={selectedMarker}
+            nodes={data.nodes}
+            searchParams={searchParams}
+          />
+
+          {unassignedCountry > 0 || unassignedChurch > 0 ? (
+            <section className="rounded-card border border-amber-200 bg-amber-50 p-4 text-amber-900">
+              <p className="text-sm font-semibold">확인 필요</p>
+              <ul className="mt-1 space-y-0.5 text-sm">
+                {unassignedCountry > 0 ? <li>국가 미지정 {unassignedCountry}명</li> : null}
+                {unassignedChurch > 0 ? <li>소속 교회 미지정 {unassignedChurch}명</li> : null}
+              </ul>
+              <p className="mt-2 text-xs text-amber-800">
+                각 표 맨 아래의 &quot;미지정&quot; 줄을 누르면 해당 회원을 볼 수 있습니다.
+              </p>
+            </section>
+          ) : null}
+
+          <p className="px-1 text-xs text-ink-faint">
+            교회 = 회원 본인 소속 교회 기준 · 인쇄하면 국가·지역·교회 표가 모두 나옵니다.
+          </p>
+        </aside>
+      </div>
     </div>
   );
 }
