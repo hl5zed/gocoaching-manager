@@ -1,6 +1,7 @@
 import { getSession } from "@/lib/auth/getSession";
 import { getVerifiedProfileId } from "@/lib/auth/verified-identity";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { createSupabaseServiceClient } from "@/lib/supabase/service";
 import { toSafeDbErrorLog } from "@/lib/logging/safe-db-error";
 import {
   getMoksilgiAreaTemplates,
@@ -76,6 +77,17 @@ const DEFAULT_AREAS: Array<{
 const HIDDEN_AREA_KEYS = new Set<MoksilgiAreaKey>(["other"]);
 
 type ServiceSupabaseClient = ServiceClient;
+
+// 0080·0081 저장 함수는 service_role만 실행할 수 있다(로그인 사용자 권한 회수).
+// 회원 본인 확인(getCurrentProfileContext)을 마친 서버에서만 이 연결로 부르고,
+// 함수 안에서도 p_profile_id로 기획안 주인을 다시 확인한다. 제출(0071)과 같은 방식이다.
+function getMoksilgiSaveRpcClient() {
+  const { client } = createSupabaseServiceClient();
+  if (!client) {
+    console.error("[MOKSILGI_SAVE_RPC_CLIENT_UNAVAILABLE]");
+  }
+  return client;
+}
 
 type PostgrestErrorLike = {
   code?: string;
@@ -704,7 +716,12 @@ export async function saveMyMoksilgiPlan(
     // 기본 정보 갱신·버전 올리기·스냅샷 저장을 DB 함수(0081) 한 트랜잭션으로 처리한다.
     // 상태(status)는 바꾸지 않는다(화면도 지금 값을 그대로 보낸다).
     // 기존 plan은 조회 시점(getMyMoksilgi)에 기본 영역이 이미 보장되므로 ensureDefaultAreas를 생략한다.
-    const { data, error } = await context.serviceClient.rpc("save_my_moksilgi_plan_info", {
+    const rpcClient = getMoksilgiSaveRpcClient();
+    if (!rpcClient) {
+      return { ok: false, error: { code: "SAVE_FAILED", message: "목실기를 저장할 수 없습니다." } };
+    }
+
+    const { data, error } = await rpcClient.rpc("save_my_moksilgi_plan_info", {
       p_plan_id: planId,
       p_profile_id: context.profileId,
       p_values: payload,
@@ -837,7 +854,6 @@ export async function saveMyMoksilgiDetailGoal(
     failureMessage: "세부 목표를 저장할 수 없습니다.",
     planId: plan.id,
     profileId: context.profileId,
-    serviceClient: context.serviceClient,
     values: {
       title: title.value,
       description: description.value,
@@ -857,7 +873,6 @@ async function saveDetailGoalInTransaction({
   failureMessage,
   planId,
   profileId,
-  serviceClient,
   values,
 }: {
   action: "upsert" | "delete";
@@ -866,10 +881,14 @@ async function saveDetailGoalInTransaction({
   failureMessage: string;
   planId: string;
   profileId: string;
-  serviceClient: ServiceSupabaseClient;
   values: Json;
 }): Promise<SaveMoksilgiResult> {
-  const { data, error } = await serviceClient.rpc("save_my_moksilgi_detail_goal", {
+  const rpcClient = getMoksilgiSaveRpcClient();
+  if (!rpcClient) {
+    return { ok: false, error: { code: "SAVE_FAILED", message: failureMessage } };
+  }
+
+  const { data, error } = await rpcClient.rpc("save_my_moksilgi_detail_goal", {
     p_plan_id: planId,
     p_profile_id: profileId,
     p_area_id: areaId,
@@ -947,7 +966,6 @@ export async function deleteMyMoksilgiDetailGoal(
     failureMessage: "세부 목표를 삭제할 수 없습니다.",
     planId: plan.id,
     profileId: context.profileId,
-    serviceClient: context.serviceClient,
     values: null,
   });
 }
@@ -1045,7 +1063,6 @@ export async function saveMyMoksilgiAreaLabel(
     failureMessage: "목표 영역 이름을 저장할 수 없습니다.",
     planId: plan.id,
     profileId: context.profileId,
-    serviceClient: context.serviceClient,
   });
 }
 
@@ -1064,16 +1081,19 @@ async function saveAreasInTransaction({
   failureMessage,
   planId,
   profileId,
-  serviceClient,
 }: {
   changeReason: string;
   changes: AreaChange[];
   failureMessage: string;
   planId: string;
   profileId: string;
-  serviceClient: ServiceSupabaseClient;
 }): Promise<SaveMoksilgiResult> {
-  const { data, error } = await serviceClient.rpc("save_my_moksilgi_areas", {
+  const rpcClient = getMoksilgiSaveRpcClient();
+  if (!rpcClient) {
+    return { ok: false, error: { code: "SAVE_FAILED", message: failureMessage } };
+  }
+
+  const { data, error } = await rpcClient.rpc("save_my_moksilgi_areas", {
     p_plan_id: planId,
     p_profile_id: profileId,
     p_changes: changes,
@@ -1249,7 +1269,6 @@ export async function applyMyMoksilgiAreaTemplate(
       "영역 양식을 적용하지 못했습니다. 아무 칸도 바뀌지 않았으니 다시 시도해 주세요.",
     planId: plan.id,
     profileId: context.profileId,
-    serviceClient: context.serviceClient,
   });
 }
 
@@ -1373,7 +1392,6 @@ export async function setMyMoksilgiAreaVisibility(
     failureMessage: "목표 영역을 저장할 수 없습니다.",
     planId: plan.id,
     profileId: context.profileId,
-    serviceClient: context.serviceClient,
   });
 }
 
