@@ -114,7 +114,6 @@ export async function getAdminPendingTaskCounts(
 }
 
 const NEW_MEMBER_DAYS = 7;
-const ID_CHUNK_SIZE = 150;
 
 type ServiceClient = SupabaseClient<Database>;
 
@@ -201,16 +200,6 @@ export type AdminOperationalMetricsResult = {
   metrics: AdminOperationalMetrics | null;
   error: string | null;
 };
-
-function chunk<T>(values: T[], size: number): T[][] {
-  const chunks: T[][] = [];
-
-  for (let index = 0; index < values.length; index += size) {
-    chunks.push(values.slice(index, index + size));
-  }
-
-  return chunks;
-}
 
 type RelationshipPair = {
   coach_profile_id: string;
@@ -519,41 +508,53 @@ function profileDisplayName(profile: ProfileNameRow | undefined) {
   );
 }
 
+/**
+ * 최근 코칭 관계를 한 번의 요청으로 읽는다.
+ * 범위 관리자는 코칭 대상자 프로필을 inner 연결해 범위 조건·삭제 여부를 DB에서 판정하고,
+ * 정렬과 상위 건수 제한도 DB에서 한다. 회원 수와 관계없이 요청은 1번이다.
+ * 판정 기준(범위 안이면서 삭제되지 않은 코칭 대상자)은 범위 회원 id 목록 방식과 같다.
+ */
 async function loadRecentRelationships(
   client: ServiceClient,
-  coacheeIds: string[] | null,
+  scope: AdminProfileScopeFilter,
 ): Promise<RecentRelationshipRow[] | null> {
-  const baseQuery = () =>
-    client
+  if (scope.kind === "none") {
+    return [];
+  }
+
+  if (scope.kind === "global") {
+    const { data, error } = await client
       .from("coaching_relationships")
       .select("id, coach_profile_id, coachee_profile_id, started_at, created_at")
       .is("deleted_at", null)
       .order("created_at", { ascending: false })
       .limit(RECENT_ACTIVITY_PER_SOURCE);
 
-  if (coacheeIds === null) {
-    const { data, error } = await baseQuery();
     return error ? null : ((data ?? []) as RecentRelationshipRow[]);
   }
 
-  if (coacheeIds.length === 0) {
-    return [];
-  }
+  const { data, error } = await client
+    .from("coaching_relationships")
+    .select(
+      "id, coach_profile_id, coachee_profile_id, started_at, created_at, coachee:profiles!coaching_relationships_coachee_profile_id_fkey!inner(id)",
+    )
+    .is("deleted_at", null)
+    .is("coachee.deleted_at", null)
+    .or(scope.orFilter, { referencedTable: "coachee" })
+    .order("created_at", { ascending: false })
+    .limit(RECENT_ACTIVITY_PER_SOURCE);
 
-  const results = await Promise.all(
-    chunk(coacheeIds, ID_CHUNK_SIZE).map((ids) =>
-      baseQuery().in("coachee_profile_id", ids),
-    ),
-  );
-
-  if (results.some((result) => result.error)) {
+  if (error) {
     return null;
   }
 
-  return results
-    .flatMap((result) => (result.data ?? []) as RecentRelationshipRow[])
-    .sort((a, b) => b.created_at.localeCompare(a.created_at))
-    .slice(0, RECENT_ACTIVITY_PER_SOURCE);
+  return (data ?? []).map((row) => ({
+    id: row.id,
+    coach_profile_id: row.coach_profile_id,
+    coachee_profile_id: row.coachee_profile_id,
+    started_at: row.started_at,
+    created_at: row.created_at,
+  }));
 }
 
 /**
@@ -577,7 +578,7 @@ export async function getAdminRecentActivity(
     return failure;
   }
 
-  const { scope, scopedProfileIds } = overviewScope;
+  const { scope } = overviewScope;
 
   if (scope.kind === "none") {
     return { items: [], error: null };
@@ -604,7 +605,7 @@ export async function getAdminRecentActivity(
       page: 1,
       limit: RECENT_ACTIVITY_PER_SOURCE,
     }),
-    loadRecentRelationships(client, scopedProfileIds),
+    loadRecentRelationships(client, scope),
   ]);
 
   if (membersResult.error || invitationsResult.error || relationships === null) {
