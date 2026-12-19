@@ -1690,48 +1690,63 @@ async function loadCoachMakerMoksilgiProgress(
     churchesResult,
     groupsResult,
   ] = await Promise.all([
-    getCachedLookupRows<CountryRow>("countries", countryIds, async (lookupIds) => {
-      const { data, error } = await serviceClient
-        .from("countries")
-        .select("id, name, code")
-        .in("id", lookupIds);
-
-      return { data: data as CountryRow[] | null, error };
-    }),
-    getCachedLookupRows<RegionRow>("regions", regionIds, async (lookupIds) => {
-      const { data, error } = await serviceClient
-        .from("regions")
-        .select("id, name")
-        .in("id", lookupIds);
-
-      return { data: data as RegionRow[] | null, error };
-    }),
-    getCachedLookupRows<OrganizationRow>("organizations", organizationIds, async (lookupIds) => {
-      const { data, error } = await serviceClient
-        .from("organizations")
-        .select("id, name")
-        .in("id", lookupIds)
-        .is("deleted_at", null);
-
-      return { data: data as OrganizationRow[] | null, error };
-    }),
-    getCachedLookupRows<ChurchRow>("churches", churchIds, async (lookupIds) => {
-      const { data, error } = await serviceClient
-        .from("churches")
-        .select("id, name")
-        .in("id", lookupIds);
-
-      return { data: data as ChurchRow[] | null, error };
-    }),
-    getCachedLookupRows<GroupRow>("groups", groupIds, async (lookupIds) => {
-      const { data, error } = await serviceClient
-        .from("groups")
-        .select("id, name")
-        .in("id", lookupIds)
-        .is("deleted_at", null);
-
-      return { data: data as GroupRow[] | null, error };
-    }),
+    getCachedLookupRows<CountryRow>("countries", countryIds, (lookupIds) =>
+      // 교회·그룹이 많아져도 요청 주소가 길어지지 않도록 150개씩 나눠 보낸다.
+      fetchAllByIdChunks<CountryRow>(lookupIds, (chunk, from, to) =>
+        serviceClient
+          .from("countries")
+          .select("id, name, code")
+          .in("id", chunk)
+          .order("id", { ascending: true })
+          .range(from, to),
+      ),
+    ),
+    getCachedLookupRows<RegionRow>("regions", regionIds, (lookupIds) =>
+      // 교회·그룹이 많아져도 요청 주소가 길어지지 않도록 150개씩 나눠 보낸다.
+      fetchAllByIdChunks<RegionRow>(lookupIds, (chunk, from, to) =>
+        serviceClient
+          .from("regions")
+          .select("id, name")
+          .in("id", chunk)
+          .order("id", { ascending: true })
+          .range(from, to),
+      ),
+    ),
+    getCachedLookupRows<OrganizationRow>("organizations", organizationIds, (lookupIds) =>
+      // 교회·그룹이 많아져도 요청 주소가 길어지지 않도록 150개씩 나눠 보낸다.
+      fetchAllByIdChunks<OrganizationRow>(lookupIds, (chunk, from, to) =>
+        serviceClient
+          .from("organizations")
+          .select("id, name")
+          .in("id", chunk)
+          .is("deleted_at", null)
+          .order("id", { ascending: true })
+          .range(from, to),
+      ),
+    ),
+    getCachedLookupRows<ChurchRow>("churches", churchIds, (lookupIds) =>
+      // 교회·그룹이 많아져도 요청 주소가 길어지지 않도록 150개씩 나눠 보낸다.
+      fetchAllByIdChunks<ChurchRow>(lookupIds, (chunk, from, to) =>
+        serviceClient
+          .from("churches")
+          .select("id, name")
+          .in("id", chunk)
+          .order("id", { ascending: true })
+          .range(from, to),
+      ),
+    ),
+    getCachedLookupRows<GroupRow>("groups", groupIds, (lookupIds) =>
+      // 교회·그룹이 많아져도 요청 주소가 길어지지 않도록 150개씩 나눠 보낸다.
+      fetchAllByIdChunks<GroupRow>(lookupIds, (chunk, from, to) =>
+        serviceClient
+          .from("groups")
+          .select("id, name")
+          .in("id", chunk)
+          .is("deleted_at", null)
+          .order("id", { ascending: true })
+          .range(from, to),
+      ),
+    ),
   ]);
   perf.mark(
     "lookup.affiliations_query",
