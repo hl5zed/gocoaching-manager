@@ -550,7 +550,12 @@ export async function createMonthlyReflection(
     };
   }
 
-  if (!visibility || !status) {
+  if (
+    !visibility ||
+    !status ||
+    (Object.hasOwn(input, "shared_with_coach") &&
+      typeof input.shared_with_coach !== "boolean")
+  ) {
     logInvalidMonthlyReflectionInput("create", input);
     return {
       ok: false,
@@ -558,6 +563,10 @@ export async function createMonthlyReflection(
       message: "공유 상태 또는 저장 상태를 확인해 주세요.",
     };
   }
+
+  // 둘 중 하나라도 비공개를 뜻하면 두 값 모두 비공개로 저장한다.
+  const isSharedWithCoach =
+    visibility === "coach" && input.shared_with_coach !== false;
 
   const supabase = await createSupabaseServerClient();
   const monthlyReflectionsTable = getMonthlyReflectionsTable(supabase);
@@ -601,8 +610,8 @@ export async function createMonthlyReflection(
       input.next_month_plan,
       MAX_TEXT_LENGTH,
     ),
-    visibility,
-    shared_with_coach: visibility === "coach",
+    visibility: isSharedWithCoach ? "coach" : "private",
+    shared_with_coach: isSharedWithCoach,
     status,
     submitted_at: status === "submitted" ? now : null,
     reviewed_at: status === "reviewed" ? now : null,
@@ -803,6 +812,21 @@ export async function updateMonthlyReflection(
     );
   }
 
+  const hasSharedWithCoach = Object.hasOwn(input, "shared_with_coach");
+  if (hasSharedWithCoach && typeof input.shared_with_coach !== "boolean") {
+    logMonthlyReflectionBadRequest("patch", "invalid shared_with_coach", {
+      id,
+      shared_with_coach: input.shared_with_coach,
+    });
+    return {
+      ok: false,
+      status: 400,
+      message: "공유 상태 또는 저장 상태를 확인해 주세요.",
+    };
+  }
+
+  // 공유 여부는 visibility와 shared_with_coach를 항상 함께 저장한다.
+  // 둘 중 하나라도 비공개를 뜻하면 두 값 모두 비공개로 맞춘다.
   if (Object.hasOwn(input, "visibility")) {
     const visibility = normalizeOptionalVisibility(input.visibility);
     if (!visibility) {
@@ -816,26 +840,15 @@ export async function updateMonthlyReflection(
         message: "공유 상태 또는 저장 상태를 확인해 주세요.",
       };
     }
-    updatePayload.visibility = visibility;
-    updatePayload.shared_with_coach = visibility === "coach";
-  }
-
-  if (
-    Object.hasOwn(input, "shared_with_coach") &&
-    !Object.hasOwn(input, "visibility")
-  ) {
-    if (typeof input.shared_with_coach !== "boolean") {
-      logMonthlyReflectionBadRequest("patch", "invalid shared_with_coach", {
-        id,
-        shared_with_coach: input.shared_with_coach,
-      });
-      return {
-        ok: false,
-        status: 400,
-        message: "공유 상태 또는 저장 상태를 확인해 주세요.",
-      };
-    }
-    updatePayload.shared_with_coach = input.shared_with_coach;
+    const isShared =
+      visibility === "coach" &&
+      (!hasSharedWithCoach || input.shared_with_coach === true);
+    updatePayload.visibility = isShared ? "coach" : "private";
+    updatePayload.shared_with_coach = isShared;
+  } else if (hasSharedWithCoach) {
+    const isShared = input.shared_with_coach === true;
+    updatePayload.visibility = isShared ? "coach" : "private";
+    updatePayload.shared_with_coach = isShared;
   }
 
   const hasStatusChange = Object.hasOwn(input, "status");

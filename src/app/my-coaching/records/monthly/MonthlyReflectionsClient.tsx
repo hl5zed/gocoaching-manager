@@ -452,6 +452,10 @@ export function MonthlyReflectionsClient() {
 
     setIsSaving(true);
 
+    // 공유 옵션과 체크박스 중 하나라도 꺼져 있으면 비공개로 저장한다.
+    const isSharedWithCoach =
+      safeVisibility === "coach" && form.shared_with_coach;
+
     const payload = {
       year: yearNumber,
       month: monthNumber,
@@ -459,8 +463,8 @@ export function MonthlyReflectionsClient() {
       growth_points: toNullableText(form.growth_points),
       difficulty: toNullableText(form.difficulty),
       next_month_plan: toNullableText(form.next_month_plan),
-      visibility: safeVisibility,
-      shared_with_coach: safeVisibility === "coach",
+      visibility: isSharedWithCoach ? "coach" : "private",
+      shared_with_coach: isSharedWithCoach,
       status: safeStatus,
     };
 
@@ -823,7 +827,7 @@ export function MonthlyReflectionsClient() {
                 setForm((current) => ({
                   ...current,
                   shared_with_coach: event.target.checked,
-                  visibility: event.target.checked ? "coach" : current.visibility,
+                  visibility: event.target.checked ? "coach" : "private",
                 }))
               }
               type="checkbox"
