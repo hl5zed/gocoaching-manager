@@ -2298,6 +2298,29 @@ export type Database = {
           version_number: number;
         }[];
       };
+      save_my_moksilgi_plan_info: {
+        Args: {
+          p_plan_id: string;
+          p_profile_id: string;
+          p_values: Json;
+        };
+        Returns: {
+          plan_id: string;
+          version_number: number;
+        }[];
+      };
+      save_my_moksilgi_areas: {
+        Args: {
+          p_plan_id: string;
+          p_profile_id: string;
+          p_changes: Json;
+          p_change_reason: string;
+        };
+        Returns: {
+          changed_count: number;
+          version_number: number;
+        }[];
+      };
       save_my_moksilgi_monthly_area_records: {
         Args: {
           p_plan_id: string;

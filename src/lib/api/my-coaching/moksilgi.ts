@@ -2,7 +2,6 @@ import { getSession } from "@/lib/auth/getSession";
 import { getVerifiedProfileId } from "@/lib/auth/verified-identity";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { toSafeDbErrorLog } from "@/lib/logging/safe-db-error";
-import { createMoksilgiVersion } from "./moksilgi-versions";
 import {
   getMoksilgiAreaTemplates,
   type MoksilgiAreaTemplate,
@@ -15,7 +14,6 @@ import type {
   MoksilgiMeasurementType,
   MoksilgiStatus,
   Tables,
-  UpdateDto,
 } from "@/types/database";
 
 const PLAN_SELECT =
@@ -205,69 +203,6 @@ type PlanOrderChain = {
 
 function planTable(client: ServiceSupabaseClient) {
   return client.from("moksilgi_plans");
-}
-
-function planVersionTable(client: ServiceSupabaseClient) {
-  return client.from("moksilgi_plans");
-}
-
-const PLAN_VERSION_BUMP_MAX_ATTEMPTS = 3;
-
-/**
- * 계획 행을 고치면서 버전 번호를 1 올린다.
- * 저장이 동시에 들어와 같은 번호를 두 번 쓰지 않도록, 읽은 번호가 DB에 그대로 있을 때만 갱신하고
- * 그사이 다른 저장이 번호를 올렸으면 최신 번호를 다시 읽어 최대 3번까지 다시 시도한다.
- * 성공하면 갱신된 계획 행(새 버전 번호 포함)을 돌려준다.
- */
-async function updatePlanWithNextVersion({
-  expectedVersionNumber,
-  planId,
-  profileId,
-  serviceClient,
-  values,
-}: {
-  expectedVersionNumber: number;
-  planId: string;
-  profileId: string;
-  serviceClient: ServiceSupabaseClient;
-  values: Omit<UpdateDto<"moksilgi_plans">, "version_number">;
-}): Promise<{ ok: true; plan: MoksilgiPlan } | { ok: false; error: PostgrestErrorLike | null }> {
-  let expected = expectedVersionNumber;
-
-  for (let attempt = 0; attempt < PLAN_VERSION_BUMP_MAX_ATTEMPTS; attempt += 1) {
-    const { data: updatedPlan, error } = await planVersionTable(serviceClient)
-      .update({ ...values, version_number: expected + 1 })
-      .eq("id", planId)
-      .eq("profile_id", profileId)
-      .eq("version_number", expected)
-      .is("deleted_at", null)
-      .select(PLAN_SELECT)
-      .maybeSingle();
-
-    if (error) {
-      return { ok: false, error };
-    }
-
-    if (updatedPlan) {
-      return { ok: true, plan: updatedPlan };
-    }
-
-    // 갱신된 행이 없으면 다른 저장이 먼저 번호를 올린 것이다. 최신 번호로 다시 시도한다.
-    const { data: latest, error: latestError } = await planVersionTable(serviceClient)
-      .select("version_number")
-      .eq("id", planId)
-      .eq("profile_id", profileId)
-      .is("deleted_at", null)
-      .maybeSingle();
-
-    if (latestError || !latest) {
-      return { ok: false, error: latestError };
-    }
-
-    expected = latest.version_number;
-  }
-
-  return { ok: false, error: null };
 }
 
 function areaTable(client: ServiceSupabaseClient) {
@@ -532,123 +467,6 @@ async function ensureDefaultAreas(
   return { ok: true, areas: updatedAreas ?? liveAreas, hiddenAreas };
 }
 
-async function createCurrentPlanVersionSnapshot({
-  changeReason,
-  knownPlan,
-  planId,
-  profileId,
-  serviceClient,
-  versionNumber,
-}: {
-  changeReason: string;
-  /** 방금 update로 받은 최신 plan 행. 있으면 plan 재조회를 생략한다. */
-  knownPlan?: MoksilgiPlan;
-  planId: string;
-  profileId: string;
-  serviceClient: ServiceSupabaseClient;
-  versionNumber: number;
-}) {
-  // getOwnedPlan과 같은 조건: active 상태가 아니면 스냅샷을 만들지 않는다.
-  if (knownPlan && knownPlan.status !== "active") {
-    return;
-  }
-
-  const [planResult, areasResult, detailGoalsResult] = await Promise.all([
-    knownPlan
-      ? Promise.resolve({ data: knownPlan, error: null })
-      : getOwnedPlan(serviceClient, profileId),
-    areaTable(serviceClient)
-      .select(AREA_SELECT)
-      .eq("plan_id", planId)
-      .is("deleted_at", null)
-      .order("sort_order", { ascending: true }),
-    detailGoalTable(serviceClient)
-      .select(DETAIL_GOAL_SELECT)
-      .eq("plan_id", planId)
-      .is("deleted_at", null)
-      .order("sort_order", { ascending: true }),
-  ]);
-
-  if (planResult.error || areasResult.error || detailGoalsResult.error) {
-    console.error("[MOKSILGI_VERSION_SNAPSHOT_FETCH_FAILED]", {
-      planId,
-      planError: toSafeDbErrorLog(planResult.error),
-      areasError: toSafeDbErrorLog(areasResult.error),
-      detailGoalsError: toSafeDbErrorLog(detailGoalsResult.error),
-    });
-    return;
-  }
-
-  if (!planResult.data || planResult.data.id !== planId) {
-    return;
-  }
-
-  const result = await createMoksilgiVersion({
-    plan_id: planId,
-    version_number: versionNumber,
-    version_type: "self_updated",
-    snapshot_json: {
-      plan: planResult.data,
-      goal_areas: areasResult.data ?? [],
-      detail_goals: detailGoalsResult.data ?? [],
-    },
-    change_reason: changeReason,
-    created_by: profileId,
-  });
-
-  if (!result.ok) {
-    console.error("[MOKSILGI_VERSION_SNAPSHOT_CREATE_FAILED]", {
-      planId,
-      error: result.error,
-    });
-  }
-}
-
-async function markPlanSelfUpdated({
-  changeReason,
-  plan,
-  profileId,
-  serviceClient,
-}: {
-  changeReason: string;
-  plan: MoksilgiPlan;
-  profileId: string;
-  serviceClient: ServiceSupabaseClient;
-}) {
-  const now = new Date().toISOString();
-  const result = await updatePlanWithNextVersion({
-    expectedVersionNumber: plan.version_number,
-    planId: plan.id,
-    profileId,
-    serviceClient,
-    values: {
-      version_type: "self_updated",
-      change_reason: changeReason,
-      submitted_at: null,
-      approved_at: null,
-      approved_by_profile_id: null,
-      updated_at: now,
-    },
-  });
-
-  if (!result.ok) {
-    console.error("[MOKSILGI_VERSION_STATUS_UPDATE_FAILED]", {
-      planId: plan.id,
-      error: result.error,
-    });
-    return;
-  }
-
-  await createCurrentPlanVersionSnapshot({
-    changeReason,
-    knownPlan: result.plan,
-    planId: plan.id,
-    profileId,
-    serviceClient,
-    versionNumber: result.plan.version_number,
-  });
-}
-
 export async function getMyMoksilgi(knownProfileId?: string): Promise<GetMyMoksilgiResult> {
   let context: CurrentProfileContext;
 
@@ -883,38 +701,27 @@ export async function saveMyMoksilgiPlan(
       return { ok: false, error: { code: "NOT_FOUND", message: "목실기 정보를 찾을 수 없습니다." } };
     }
 
-    const updateResult = await updatePlanWithNextVersion({
-      expectedVersionNumber: existingPlan.version_number,
-      planId,
-      profileId: context.profileId,
-      serviceClient: context.serviceClient,
-      values: {
-        ...payload,
-        version_type: "self_updated",
-        change_reason: "목실기 기본 정보 수정",
-        submitted_at: null,
-        approved_at: null,
-        approved_by_profile_id: null,
-      },
+    // 기본 정보 갱신·버전 올리기·스냅샷 저장을 DB 함수(0081) 한 트랜잭션으로 처리한다.
+    // 상태(status)는 바꾸지 않는다(화면도 지금 값을 그대로 보낸다).
+    // 기존 plan은 조회 시점(getMyMoksilgi)에 기본 영역이 이미 보장되므로 ensureDefaultAreas를 생략한다.
+    const { data, error } = await context.serviceClient.rpc("save_my_moksilgi_plan_info", {
+      p_plan_id: planId,
+      p_profile_id: context.profileId,
+      p_values: payload,
     });
 
-    if (!updateResult.ok) {
+    if (error || !data || data.length !== 1) {
+      if (error?.message?.includes("MOKSILGI_PLAN_INFO_NOT_FOUND")) {
+        return { ok: false, error: { code: "NOT_FOUND", message: "목실기 정보를 찾을 수 없습니다." } };
+      }
+      console.error("[MOKSILGI_PLAN_INFO_SAVE_FAILED]", {
+        planId,
+        error: toSafeDbErrorLog(error),
+      });
       return { ok: false, error: { code: "SAVE_FAILED", message: "목실기를 저장할 수 없습니다." } };
     }
 
-    const updatedPlan = updateResult.plan;
-    const nextVersionNumber = updatedPlan.version_number;
-
-    // 기존 plan은 조회 시점(getMyMoksilgi)에 기본 영역이 이미 보장되므로 ensureDefaultAreas를 생략한다.
-    await createCurrentPlanVersionSnapshot({
-      changeReason: "목실기 기본 정보 수정",
-      knownPlan: updatedPlan,
-      planId: updatedPlan.id,
-      profileId: context.profileId,
-      serviceClient: context.serviceClient,
-      versionNumber: nextVersionNumber,
-    });
-    return { ok: true, planId: updatedPlan.id };
+    return { ok: true, planId };
   }
 
   const insertPayload: InsertDto<"moksilgi_plans"> = {
@@ -1230,32 +1037,87 @@ export async function saveMyMoksilgiAreaLabel(
     return { ok: true, planId: plan.id };
   }
 
-  const { data: updatedArea, error } = await areaTable(context.serviceClient)
-    .update({
-      area_title: nextTitle,
-      area_subtitle: nextSubtitle,
-      updated_at: new Date().toISOString(),
-    })
-    .eq("id", area.id)
-    .eq("plan_id", plan.id)
-    .is("deleted_at", null)
-    .select("id")
-    .maybeSingle();
-
-  if (error || !updatedArea) {
-    return {
-      ok: false,
-      error: { code: "SAVE_FAILED", message: "목표 영역 이름을 저장할 수 없습니다." },
-    };
-  }
-
-  await markPlanSelfUpdated({
+  return saveAreasInTransaction({
     changeReason: shouldReset ? "목표 영역 이름 기본값 복원" : "목표 영역 이름 수정",
-    plan,
+    changes: [
+      { id: area.id, area_title: nextTitle, area_subtitle: nextSubtitle, hidden: false },
+    ],
+    failureMessage: "목표 영역 이름을 저장할 수 없습니다.",
+    planId: plan.id,
     profileId: context.profileId,
     serviceClient: context.serviceClient,
   });
-  return { ok: true, planId: plan.id };
+}
+
+type AreaChange = {
+  id: string;
+  area_title: string;
+  area_subtitle: string | null;
+  hidden: boolean;
+};
+
+// 영역 이름·설명·숨김 변경과 버전 올리기·스냅샷 저장을 DB 함수(0081) 한 트랜잭션으로 처리한다.
+// 버전 이력 저장이 실패하면 영역 변경도 함께 되돌려진다.
+async function saveAreasInTransaction({
+  changeReason,
+  changes,
+  failureMessage,
+  planId,
+  profileId,
+  serviceClient,
+}: {
+  changeReason: string;
+  changes: AreaChange[];
+  failureMessage: string;
+  planId: string;
+  profileId: string;
+  serviceClient: ServiceSupabaseClient;
+}): Promise<SaveMoksilgiResult> {
+  const { data, error } = await serviceClient.rpc("save_my_moksilgi_areas", {
+    p_plan_id: planId,
+    p_profile_id: profileId,
+    p_changes: changes,
+    p_change_reason: changeReason,
+  });
+
+  if (error) {
+    const message = error.message ?? "";
+    if (message.includes("MOKSILGI_AREAS_PLAN_NOT_FOUND")) {
+      return { ok: false, error: { code: "NOT_FOUND", message: "목실기 정보를 찾을 수 없습니다." } };
+    }
+    if (message.includes("MOKSILGI_AREAS_NOT_FOUND")) {
+      return { ok: false, error: { code: "NOT_FOUND", message: "목표 영역을 찾을 수 없습니다." } };
+    }
+    if (message.includes("MOKSILGI_AREAS_HIDDEN_AREA_HAS_GOALS")) {
+      return {
+        ok: false,
+        error: {
+          code: "VALIDATION_FAILED",
+          message: "세부 목표가 있는 영역은 숨길 수 없습니다. 세부 목표를 먼저 정리해 주세요.",
+        },
+      };
+    }
+    if (message.includes("MOKSILGI_AREAS_NO_VISIBLE_AREA")) {
+      return {
+        ok: false,
+        error: { code: "VALIDATION_FAILED", message: "목표 영역은 하나 이상 남아 있어야 합니다." },
+      };
+    }
+    console.error("[MOKSILGI_AREAS_SAVE_FAILED]", {
+      planId,
+      changeReason,
+      count: changes.length,
+      error: toSafeDbErrorLog(error),
+    });
+    return { ok: false, error: { code: "SAVE_FAILED", message: failureMessage } };
+  }
+
+  if (!data || data.length !== 1) {
+    console.error("[MOKSILGI_AREAS_SAVE_EMPTY_RESULT]", { planId, changeReason });
+    return { ok: false, error: { code: "SAVE_FAILED", message: failureMessage } };
+  }
+
+  return { ok: true, planId };
 }
 
 export type MoksilgiAreaTemplateOption = Pick<
@@ -1370,39 +1232,25 @@ export async function applyMyMoksilgiAreaTemplate(
     });
   }
 
-  if (changedRows.length > 0) {
-    const { data: savedRows, error } = await areaStateTable(context.serviceClient)
-      .upsert(changedRows, { onConflict: "id" })
-      .select("id");
-
-    if (error || (savedRows ?? []).length !== changedRows.length) {
-      console.error("[MOKSILGI_AREA_TEMPLATE_APPLY_FAILED]", {
-        planId: plan.id,
-        expected: changedRows.length,
-        saved: savedRows?.length ?? 0,
-        error: toSafeDbErrorLog(error),
-      });
-      return {
-        ok: false,
-        error: {
-          code: "SAVE_FAILED",
-          // 오류가 나면 한 문장 전체가 취소되어 아무 칸도 바뀌지 않는다.
-          message: error
-            ? "영역 양식을 적용하지 못했습니다. 아무 칸도 바뀌지 않았으니 다시 시도해 주세요."
-            : "영역 양식을 적용하지 못했습니다. 화면을 새로고침해 결과를 확인해 주세요.",
-        },
-      };
-    }
-
-    await markPlanSelfUpdated({
-      changeReason: `목표 영역 양식 적용: ${template.name}`,
-      plan,
-      profileId: context.profileId,
-      serviceClient: context.serviceClient,
-    });
+  if (changedRows.length === 0) {
+    return { ok: true, planId: plan.id };
   }
 
-  return { ok: true, planId: plan.id };
+  // 바뀌는 영역 전체와 버전 이력을 한 트랜잭션으로 저장한다. 실패하면 아무 칸도 바뀌지 않는다.
+  return saveAreasInTransaction({
+    changeReason: `목표 영역 양식 적용: ${template.name}`,
+    changes: changedRows.map((row) => ({
+      id: row.id,
+      area_title: row.area_title,
+      area_subtitle: row.area_subtitle,
+      hidden: row.deleted_at !== null,
+    })),
+    failureMessage:
+      "영역 양식을 적용하지 못했습니다. 아무 칸도 바뀌지 않았으니 다시 시도해 주세요.",
+    planId: plan.id,
+    profileId: context.profileId,
+    serviceClient: context.serviceClient,
+  });
 }
 
 // 영역 칸(숨긴 것 포함)과 세부 목표가 있는 영역 id를 함께 읽는다.
@@ -1509,31 +1357,24 @@ export async function setMyMoksilgiAreaVisibility(
     }
   }
 
-  const now = new Date().toISOString();
-  const { data: updatedArea, error } = await areaStateTable(context.serviceClient)
-    .update({ deleted_at: mode === "hide" ? now : null, updated_at: now })
-    .eq("id", target.id)
-    .eq("plan_id", plan.id)
-    .select("id")
-    .maybeSingle();
-
-  if (error || !updatedArea) {
-    return {
-      ok: false,
-      error: { code: "SAVE_FAILED", message: "목표 영역을 저장할 수 없습니다." },
-    };
-  }
-
-  await markPlanSelfUpdated({
+  return saveAreasInTransaction({
     changeReason:
       mode === "hide"
         ? `목표 영역 숨기기: ${target.area_title}`
         : `목표 영역 다시 보이기: ${target.area_title}`,
-    plan,
+    changes: [
+      {
+        id: target.id,
+        area_title: target.area_title,
+        area_subtitle: target.area_subtitle,
+        hidden: mode === "hide",
+      },
+    ],
+    failureMessage: "목표 영역을 저장할 수 없습니다.",
+    planId: plan.id,
     profileId: context.profileId,
     serviceClient: context.serviceClient,
   });
-  return { ok: true, planId: plan.id };
 }
 
 export const MOKSILGI_VERSION_TYPES = [
