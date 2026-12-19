@@ -911,7 +911,7 @@ export default async function MyMoksilgiPage({
     : 0;
 
   return (
-    <main className="print-root print-coachee min-h-screen bg-surface-app px-4 py-5 pb-96 text-ink-base print:px-2 print:py-2 print:pb-0 print:bg-white">
+    <main className="print-root print-coachee min-h-screen bg-surface-app px-4 py-5 pb-40 text-ink-base print:px-2 print:py-2 print:pb-0 print:bg-white">
       <CoacheePrintStyles />
       <MoksilgiAppBar
         actions={
@@ -1048,9 +1048,28 @@ export default async function MyMoksilgiPage({
               </Card>
             ) : null}
 
+            {plan ? (
+              plan.version_type === "submitted" ? (
+                <div className="print-hidden rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-center text-sm text-blue-800">
+                  코치 검토 대기 중
+                </div>
+              ) : plan.version_type === "review_requested" ? (
+                <div className="print-hidden rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+                  코치가 보완을 요청했습니다. 내용을 수정한 뒤 아래 [보완 후 재제출]을 눌러 주세요.
+                </div>
+              ) : plan.version_type === "approved" ? (
+                <div className="print-hidden rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-center text-sm text-emerald-800">
+                  코치가 승인한 목실기입니다.
+                </div>
+              ) : null
+            ) : null}
+
             <div className="print-hidden">
               <MoksilgiProgressCard completedCount={completedSections} totalCount={6} />
               <MoksilgiSectionNav items={[...SECTION_NAV]} />
+              <div className="mt-3">
+                <MoksilgiPastePanel />
+              </div>
 
               <PlanForm
                 coreValues={coreValues}
@@ -1709,52 +1728,19 @@ export default async function MyMoksilgiPage({
             </div>
 
             <div className="print:hidden fixed inset-x-0 bottom-20 z-20 mx-auto max-w-md px-4">
-              <div className="space-y-2">
-                <MoksilgiPastePanel />
-                <div className="flex gap-2 rounded-xl border border-line-base bg-surface-card p-3 shadow-lg">
-                  <Button className="flex-1" form="moksilgi-plan-form" type="submit" variant="primary">
-                    <I18nText k="myCoaching.moksilgi.saveBasicInfo" fallback="기본 정보 저장" />
-                  </Button>
-                  <PrintPageButton
-                    fileName={`moksilgi-my-record-${printYear}`}
-                    pageMargin="12mm 14mm"
-                    label={
-                      <I18nText
-                        k="myCoaching.moksilgi.printMyMoksilgi"
-                        fallback="내 목실기 출력"
-                      />
-                    }
-                  />
-                </div>
-                {plan ? (
-                  plan.version_type === "submitted" ? (
-                    <div className="rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-center text-sm text-blue-800">
-                      코치 검토 대기 중
-                    </div>
-                  ) : plan.version_type === "review_requested" ? (
-                    <div className="space-y-2">
-                      <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
-                        코치가 보완을 요청했습니다. 내용을 수정한 뒤 재제출하세요.
-                      </div>
-                      <form action={submitToCoachAction}>
-                        <input name="plan_id" type="hidden" value={plan.id} />
-                        <Button className="w-full" type="submit" variant="secondary">
-                          보완 후 재제출
-                        </Button>
-                      </form>
-                    </div>
-                  ) : plan.version_type === "approved" ? (
-                    <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-center text-sm text-emerald-800">
-                      코치가 승인한 목실기입니다.
-                    </div>
-                  ) : (
-                    <form action={submitToCoachAction}>
-                      <input name="plan_id" type="hidden" value={plan.id} />
-                      <Button className="w-full" type="submit" variant="secondary">
-                        코치에게 제출
-                      </Button>
-                    </form>
-                  )
+              <div className="flex gap-2 rounded-xl border border-line-base bg-surface-card p-2 shadow-lg">
+                <Button className="flex-1" form="moksilgi-plan-form" type="submit" variant="primary">
+                  <I18nText k="myCoaching.moksilgi.saveBasicInfo" fallback="기본 정보 저장" />
+                </Button>
+                {plan &&
+                plan.version_type !== "submitted" &&
+                plan.version_type !== "approved" ? (
+                  <form action={submitToCoachAction} className="flex-1">
+                    <input name="plan_id" type="hidden" value={plan.id} />
+                    <Button className="w-full" type="submit" variant="secondary">
+                      {plan.version_type === "review_requested" ? "보완 후 재제출" : "코치에게 제출"}
+                    </Button>
+                  </form>
                 ) : null}
               </div>
             </div>
