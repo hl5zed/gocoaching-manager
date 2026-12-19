@@ -249,7 +249,9 @@ function compareNodes(a: GenealogyNode, b: GenealogyNode) {
 }
 
 // 화면의 계보 명단(GenealogyTreeListView)도 같은 순서를 쓰도록 함께 쓴다.
-export function buildTreeRows(data: CoachingGenealogyData): TreeRow[] {
+export function buildTreeRows(
+  data: Pick<CoachingGenealogyData, "nodes" | "edges">,
+): TreeRow[] {
   const nodeById = new Map(data.nodes.map((node) => [node.id, node]));
   const childrenById = new Map<string, Set<string>>();
   const coachesById = new Map<string, Set<string>>();
