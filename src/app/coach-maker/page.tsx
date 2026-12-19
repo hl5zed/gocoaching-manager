@@ -16,6 +16,14 @@ import {
 import { PageHeader } from "@/components/layout";
 import { I18nText } from "@/lib/i18n/I18nProvider";
 import { ActionMemoDrafts, ActionMemoTaskSummary } from "./ActionMemoDrafts";
+import { DashboardTabs, type CoachMakerDashboardTabId } from "./DashboardTabs";
+
+// DashboardTabs는 화면(client) 파일이라 서버에서 그 함수를 부를 수 없어 주소 해석을 여기 둔다.
+const DASHBOARD_TAB_IDS: readonly CoachMakerDashboardTabId[] = ["coachees", "coaches", "moksilgi", "memos"];
+
+function parseCoachMakerDashboardTab(value: string | undefined): CoachMakerDashboardTabId {
+  return DASHBOARD_TAB_IDS.find((tab) => tab === value) ?? "coachees";
+}
 
 
 function formatPercent(value: number | null | undefined) {
@@ -683,7 +691,15 @@ function QuickLinksBar({
   );
 }
 
-export default async function CoachMakerPage() {
+export default async function CoachMakerPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ tab?: string | string[] }>;
+}) {
+  const params = await searchParams;
+  const initialTab = parseCoachMakerDashboardTab(
+    Array.isArray(params.tab) ? params.tab[0] : params.tab,
+  );
   const currentYear = new Date().getFullYear();
   const [coachStatsResult, progressResult] = await Promise.all([
     getCoachMakerCoachStats(),
@@ -788,36 +804,70 @@ export default async function CoachMakerPage() {
               </section>
             ) : null}
 
-            <QuickCheckSection
-              attention={attention}
-              year={dashboardYear}
-            />
-
-            <MemberRecordsSection
-              errorMessage={
-                progressResult.error
-                  ? "코치이 목록을 불러오지 못했습니다. 전체 목실기 현황 보기에서 확인해 주세요."
-                  : null
-              }
-              rows={progressResult.data?.printRows ?? []}
-              year={dashboardYear}
-            />
-
-            {coachStatsResult.data ? (
-              <CoachStatsSection data={coachStatsResult.data} />
-            ) : null}
-
-            <MoksilgiSummarySection
-              attention={attention}
-              data={summaryData}
-            />
-            <ActionMemoDrafts
-              attentionTargets={attention.attentionRows.map((item) => ({
-                region: item.row.region_name,
-                targetName: personName(item.row),
-                targetUserId: item.row.profile_id,
-                teamName: item.row.team_name,
-              }))}
+            <DashboardTabs
+              initialTab={initialTab}
+              tabs={[
+                {
+                  anchorIds: ["quick-check", "member-records"],
+                  content: (
+                    <>
+                      <QuickCheckSection
+                        attention={attention}
+                        year={dashboardYear}
+                      />
+                      <MemberRecordsSection
+                        errorMessage={
+                          progressResult.error
+                            ? "코치이 목록을 불러오지 못했습니다. 전체 목실기 현황 보기에서 확인해 주세요."
+                            : null
+                        }
+                        rows={progressResult.data?.printRows ?? []}
+                        year={dashboardYear}
+                      />
+                    </>
+                  ),
+                  count: progressResult.data?.printRows.length,
+                  id: "coachees",
+                  label: "코치이",
+                },
+                {
+                  content: coachStatsResult.data ? (
+                    <CoachStatsSection data={coachStatsResult.data} />
+                  ) : (
+                    <p className="mt-8 rounded-md border border-line-base bg-surface-card px-4 py-6 text-center text-sm text-ink-faint">
+                      코치별 현황을 불러오지 못했습니다. 잠시 후 다시 확인해 주세요.
+                    </p>
+                  ),
+                  count: coachStatsResult.data?.coaches.length,
+                  id: "coaches",
+                  label: "코치",
+                },
+                {
+                  content: (
+                    <MoksilgiSummarySection
+                      attention={attention}
+                      data={summaryData}
+                    />
+                  ),
+                  id: "moksilgi",
+                  label: "목실기 성취",
+                },
+                {
+                  anchorIds: ["action-memos"],
+                  content: (
+                    <ActionMemoDrafts
+                      attentionTargets={attention.attentionRows.map((item) => ({
+                        region: item.row.region_name,
+                        targetName: personName(item.row),
+                        targetUserId: item.row.profile_id,
+                        teamName: item.row.team_name,
+                      }))}
+                    />
+                  ),
+                  id: "memos",
+                  label: "관리 메모",
+                },
+              ]}
             />
           </>
         )}
