@@ -11,11 +11,16 @@ import {
   getGenerationColor,
 } from "./GenealogyMapPrintReport";
 
-// 계보도 인쇄 전용 머리글·요약 칸. 화면에서는 숨기고, 인쇄할 때만 보인다.
-// 트리 그림은 화면의 GenealogyTreeView를 그대로 쓰고, 둘레만 보고서 모양으로 꾸민다.
+// 계보도 인쇄 전용 보고서. 화면에서는 숨기고, 인쇄할 때만 보인다.
+// 화면의 피라미드 그림은 인원이 늘면 이름이 겹치므로, 인쇄에서는 그림 대신
+// "계보 명단"(들여쓰기 = 코칭 관계) 표로 모든 회원을 빠짐없이 보여 준다.
 
 function displayValue(value: string | null) {
   return value && value.trim().length > 0 ? value : "미지정";
+}
+
+function generationBadge(generationNumber: number | null) {
+  return generationNumber === null ? "G?" : `G${generationNumber}`;
 }
 
 const TREE_PRINT_STYLE = `
@@ -28,10 +33,14 @@ const TREE_PRINT_STYLE = `
       print-color-adjust: exact;
       -webkit-print-color-adjust: exact;
     }
-    html body.printing-genealogy-tree aside.gtr-print { display: grid !important; }
+
+    /* 화면용 피라미드 그림·통계 칸은 인쇄에서 뺀다. */
+    html body.printing-genealogy-tree #genealogy-tree-print-area .genealogy-print-content {
+      display: none !important;
+    }
 
     .gtr-print * { box-sizing: border-box; }
-    .gtr-print h1, .gtr-print h2, .gtr-print p, .gtr-print dl, .gtr-print dd { margin: 0; }
+    .gtr-print h1, .gtr-print h2, .gtr-print p { margin: 0; }
 
     /* 머리글 */
     html body.printing-genealogy-tree .gtr-header {
@@ -71,126 +80,114 @@ const TREE_PRINT_STYLE = `
     .gtr-meta { text-align: right; font-size: 7.5pt; line-height: 1.5; color: #64748b; }
     .gtr-meta strong { color: #0f172a; font-weight: 600; }
 
-    /* 본문 배치: 트리 | 요약 칸 */
-    html body.printing-genealogy-tree #genealogy-tree-print-area .genealogy-print-content {
-      grid-template-columns: minmax(0, 1fr) 68mm !important;
-      gap: 4mm !important;
-    }
-    html body.printing-genealogy-tree #genealogy-tree-print-area .genealogy-print-main {
-      border: 1px solid #e2e8f0 !important;
-      border-radius: 2mm !important;
-      padding: 3mm !important;
-      background: #ffffff !important;
-    }
-    html body.printing-genealogy-tree #genealogy-tree-print-area .genealogy-tree-svg-shell {
-      border: 0 !important;
-      background: #ffffff !important;
-    }
-    html body.printing-genealogy-tree #genealogy-tree-print-area svg.genealogy-tree-svg {
-      height: 150mm !important;
-      max-height: 150mm !important;
-    }
-    /* 데이터 점검 경고는 화면용이라 인쇄에서는 뺀다. */
-    html body.printing-genealogy-tree #genealogy-tree-print-area .space-y-4 > .space-y-2 {
-      display: none !important;
-    }
-    html body.printing-genealogy-tree .gtr-tree-title {
-      display: flex !important;
-      justify-content: space-between;
-      align-items: baseline;
-      margin-bottom: 2mm;
-      font-size: 7.5pt;
-      color: #94a3b8;
-    }
-    .gtr-tree-title h2 { font-size: 10.5pt; font-weight: 700; color: #1e2a4a; }
-
-    /* 요약 칸 */
-    html body.printing-genealogy-tree aside.gtr-side {
-      gap: 3mm;
-      align-content: start;
-      min-width: 0;
-    }
-    .gtr-card {
-      border: 1px solid #e2e8f0;
-      border-radius: 2mm;
-      padding: 2.5mm 3mm;
+    /* 요약 띠 */
+    .gtr-band {
+      display: grid;
+      grid-template-columns: repeat(6, minmax(0, 1fr)) minmax(0, 2.4fr);
+      gap: 1.5mm;
+      margin-bottom: 3mm;
       break-inside: avoid;
-      background: #ffffff;
     }
-    .gtr-card h2 {
-      font-size: 9pt;
-      font-weight: 700;
-      color: #1e2a4a;
-      margin-bottom: 2mm !important;
-      display: flex;
-      justify-content: space-between;
-      align-items: baseline;
-    }
-    .gtr-card h2 span { font-size: 7.5pt; font-weight: 500; color: #64748b; }
-    .gtr-kpis { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.5mm; }
     .gtr-kpi {
       border: 1px solid #e2e8f0;
       border-radius: 1.5mm;
-      padding: 1.8mm 2.2mm;
+      padding: 1.6mm 2.2mm;
     }
-    .gtr-kpi:nth-child(-n + 2) { background: #f1f4fa; border-color: #d7deeb; }
     .gtr-kpi p { font-size: 7pt; color: #64748b; }
     .gtr-kpi strong {
       display: block;
-      margin-top: 0.5mm;
-      font-size: 13pt;
+      margin-top: 0.4mm;
+      font-size: 12pt;
       font-weight: 700;
       line-height: 1.1;
       color: #1e2a4a;
       font-variant-numeric: tabular-nums;
     }
     .gtr-kpi strong small { font-size: 7pt; font-weight: 500; color: #64748b; margin-left: 0.5mm; }
-
+    .gtr-gen p { display: flex; justify-content: space-between; }
+    .gtr-gen-legend { display: flex; flex-wrap: wrap; gap: 1mm 3mm; margin-top: 1.3mm; font-size: 7pt; color: #334155; }
+    .gtr-gen-legend span { display: inline-flex; align-items: center; gap: 1mm; }
+    .gtr-gen-legend i { width: 2.2mm; height: 2.2mm; border-radius: 0.5mm; display: inline-block; }
+    .gtr-gen-legend em { font-style: normal; color: #94a3b8; }
     .gtr-print .gmr-bar {
       display: flex;
       width: 100%;
+      margin-top: 1.2mm;
       overflow: hidden;
       border-radius: 99px;
       background: #eef2f7;
     }
     .gtr-print .gmr-bar span { display: block; height: 100%; }
-    .gtr-gen-list { display: grid; gap: 0.8mm; margin-top: 2mm; }
-    .gtr-gen-list div {
-      display: flex;
-      align-items: center;
-      gap: 1.5mm;
-      font-size: 7.5pt;
-      border-bottom: 1px solid #f1f5f9;
-      padding-bottom: 0.5mm;
-    }
-    .gtr-gen-list i { width: 2.2mm; height: 2.2mm; border-radius: 0.5mm; flex: none; }
-    .gtr-gen-list b { margin-left: auto; font-weight: 600; font-variant-numeric: tabular-nums; }
-    .gtr-gen-list em { font-style: normal; color: #94a3b8; width: 8mm; text-align: right; }
 
-    .gtr-person-name { font-size: 11pt; font-weight: 700; color: #1e2a4a; }
-    .gtr-person-tags { display: flex; flex-wrap: wrap; gap: 1mm; margin: 1mm 0 2mm 0; }
-    .gtr-person-tags span {
-      font-size: 6.5pt;
-      font-weight: 600;
-      border-radius: 99px;
-      padding: 0.3mm 1.8mm;
-      color: #ffffff;
-    }
-    .gtr-person-tags span.gtr-tag-plain { background: #eef2f7; color: #475569; }
-    .gtr-list { display: grid; gap: 0.8mm; }
-    .gtr-list div {
+    /* 계보 명단 표 */
+    .gtr-section-title {
       display: flex;
       justify-content: space-between;
-      gap: 2mm;
-      font-size: 7.5pt;
-      border-bottom: 1px solid #f1f5f9;
-      padding-bottom: 0.5mm;
+      align-items: baseline;
+      margin: 0 0 1.5mm 0;
+      break-after: avoid;
     }
-    .gtr-list dt { color: #64748b; flex: none; }
-    .gtr-list dd { font-weight: 600; text-align: right; min-width: 0; overflow-wrap: anywhere; }
-    .gtr-empty { font-size: 7.5pt; color: #94a3b8; }
+    .gtr-section-title h2 { font-size: 10.5pt; font-weight: 700; color: #1e2a4a; }
+    .gtr-section-title span { font-size: 7pt; color: #94a3b8; }
+    .gtr-table {
+      width: 100%;
+      border-collapse: collapse;
+      table-layout: fixed;
+      font-size: 7.5pt;
+      line-height: 1.35;
+    }
+    .gtr-table thead { display: table-header-group; }
+    .gtr-table th {
+      text-align: left;
+      font-weight: 600;
+      font-size: 7pt;
+      color: #475569;
+      background: #f1f4fa;
+      border-bottom: 1px solid #cbd5e1;
+      padding: 1.2mm 1.5mm;
+    }
+    .gtr-table td {
+      padding: 1mm 1.5mm;
+      border-bottom: 1px solid #eef2f7;
+      vertical-align: top;
+      overflow-wrap: anywhere;
+    }
+    .gtr-table tr { break-inside: avoid; }
+    .gtr-table tr.gtr-root td { border-top: 1px solid #cbd5e1; }
+    .gtr-table tr.gtr-root td.gtr-name-cell b { font-size: 8.5pt; }
+    .gtr-table tr.gtr-selected td { background: #fff7d6; }
+    .gtr-table td.gtr-num { text-align: right; font-variant-numeric: tabular-nums; }
+    .gtr-table th.gtr-num { text-align: right; }
+    .gtr-name { display: flex; align-items: flex-start; gap: 1.2mm; }
+    .gtr-branch { color: #94a3b8; flex: none; }
+    .gtr-badge {
+      flex: none;
+      font-size: 6.5pt;
+      font-weight: 700;
+      color: #ffffff;
+      border-radius: 1mm;
+      padding: 0.2mm 1.2mm;
+    }
+    .gtr-name b { font-weight: 700; color: #0f172a; }
+    .gtr-name small { display: block; font-size: 6.5pt; color: #94a3b8; font-weight: 400; }
+    .gtr-muted { color: #94a3b8; }
+    .gtr-sub { display: block; color: #64748b; font-size: 6.8pt; }
+
+    /* 확인 필요 */
+    .gtr-check {
+      margin-top: 3mm;
+      border: 1px solid #f5d48a;
+      background: #fffbeb;
+      border-radius: 1.5mm;
+      padding: 2mm 3mm;
+      font-size: 7.5pt;
+      break-inside: avoid;
+    }
+    .gtr-check h2 { font-size: 8.5pt; font-weight: 700; color: #92400e; margin-bottom: 1mm !important; }
+    .gtr-check ul { margin: 0; padding-left: 4mm; }
 
     .gtr-footer {
+      margin-top: 2.5mm !important;
       font-size: 6.5pt;
       color: #94a3b8;
       line-height: 1.4;
@@ -232,16 +229,103 @@ export function GenealogyTreePrintHeader({
   );
 }
 
-export function GenealogyTreePrintTitle() {
-  return (
-    <div className="gtr-print gtr-tree-title">
-      <h2>계보 트리</h2>
-      <span>선 = 코칭 관계 · 색 = 세대</span>
-    </div>
-  );
+export type TreeRow = {
+  key: string;
+  node: GenealogyNode;
+  depth: number;
+  isLastSibling: boolean;
+  /** 이미 위에서 한 번 나온 회원(코치가 둘 이상인 경우). 하위는 다시 펼치지 않는다. */
+  repeated: boolean;
+  coachNames: string[];
+};
+
+function compareNodes(a: GenealogyNode, b: GenealogyNode) {
+  const genA = a.generationNumber ?? Number.MAX_SAFE_INTEGER;
+  const genB = b.generationNumber ?? Number.MAX_SAFE_INTEGER;
+  if (genA !== genB) {
+    return genA - genB;
+  }
+  return a.label.localeCompare(b.label, "ko");
 }
 
-export function GenealogyTreePrintSide({
+// 화면의 계보 명단(GenealogyTreeListView)도 같은 순서를 쓰도록 함께 쓴다.
+export function buildTreeRows(data: CoachingGenealogyData): TreeRow[] {
+  const nodeById = new Map(data.nodes.map((node) => [node.id, node]));
+  const childrenById = new Map<string, Set<string>>();
+  const coachesById = new Map<string, Set<string>>();
+
+  for (const edge of data.edges) {
+    if (!nodeById.has(edge.source) || !nodeById.has(edge.target)) {
+      continue;
+    }
+    if (!childrenById.has(edge.source)) {
+      childrenById.set(edge.source, new Set());
+    }
+    childrenById.get(edge.source)?.add(edge.target);
+    if (!coachesById.has(edge.target)) {
+      coachesById.set(edge.target, new Set());
+    }
+    coachesById.get(edge.target)?.add(edge.source);
+  }
+
+  const sortedIds = (ids: Iterable<string>) =>
+    Array.from(ids)
+      .map((id) => nodeById.get(id))
+      .filter((node): node is GenealogyNode => node !== undefined)
+      .sort(compareNodes);
+
+  const coachNamesOf = (id: string) =>
+    sortedIds(coachesById.get(id) ?? []).map((node) => node.label);
+
+  const rows: TreeRow[] = [];
+  const shown = new Set<string>();
+
+  const visit = (node: GenealogyNode, depth: number, isLastSibling: boolean) => {
+    const repeated = shown.has(node.id);
+    rows.push({
+      key: `${rows.length}-${node.id}`,
+      node,
+      depth,
+      isLastSibling,
+      repeated,
+      coachNames: coachNamesOf(node.id),
+    });
+    if (repeated) {
+      return;
+    }
+    shown.add(node.id);
+    const children = sortedIds(childrenById.get(node.id) ?? []);
+    children.forEach((child, index) =>
+      visit(child, depth + 1, index === children.length - 1),
+    );
+  };
+
+  // 코치가 없는 회원부터(루트) 펼치고, 순환 관계 등으로 남은 회원은 뒤에 붙인다.
+  const roots = data.nodes
+    .filter((node) => (coachesById.get(node.id)?.size ?? 0) === 0)
+    .sort(compareNodes);
+  roots.forEach((root) => visit(root, 0, true));
+  for (const node of [...data.nodes].sort(compareNodes)) {
+    if (!shown.has(node.id)) {
+      visit(node, 0, true);
+    }
+  }
+
+  return rows;
+}
+
+export function getGenealogyKpis(data: CoachingGenealogyData) {
+  return [
+    { label: "전체 코치", value: data.summaryStats.totalCoaches, unit: "명" },
+    { label: "전체 코치이", value: data.summaryStats.totalCoachees, unit: "명" },
+    { label: "활성 관계", value: data.summaryStats.totalActiveRelationships, unit: "건" },
+    { label: "최대 세대", value: data.summaryStats.maxGeneration, unit: "세대" },
+    { label: "활동 국가", value: data.summaryStats.totalCountries, unit: "곳" },
+    { label: "참여 교회", value: data.summaryStats.totalChurches, unit: "곳" },
+  ];
+}
+
+export function GenealogyTreePrintBody({
   data,
   selectedNode,
 }: {
@@ -252,119 +336,165 @@ export function GenealogyTreePrintSide({
     (sum, generation) => sum + generation.profileCount,
     0,
   );
-  const kpis = [
-    { label: "전체 코치", value: data.summaryStats.totalCoaches, unit: "명" },
-    { label: "전체 코치이", value: data.summaryStats.totalCoachees, unit: "명" },
-    { label: "활성 관계", value: data.summaryStats.totalActiveRelationships, unit: "건" },
-    { label: "최대 세대", value: data.summaryStats.maxGeneration, unit: "세대" },
-    { label: "활동 국가", value: data.summaryStats.totalCountries, unit: "곳" },
-    { label: "참여 교회", value: data.summaryStats.totalChurches, unit: "곳" },
-  ];
+  const kpis = getGenealogyKpis(data);
+  const rows = buildTreeRows(data);
+  const missingGeneration = data.nodes
+    .filter((node) => node.generationNumber === null)
+    .sort(compareNodes);
+  const coachless = new Set(
+    rows.filter((row) => row.coachNames.length === 0).map((row) => row.node.id),
+  );
 
   return (
-    <aside className="gtr-print gtr-side">
-      <div className="gtr-card">
-        <h2>핵심 현황</h2>
-        <div className="gtr-kpis">
-          {kpis.map((kpi) => (
-            <div className="gtr-kpi" key={kpi.label}>
-              <p>{kpi.label}</p>
-              <strong>
-                {kpi.value}
-                <small>{kpi.unit}</small>
-              </strong>
-            </div>
-          ))}
+    <div className="gtr-print">
+      <div className="gtr-band">
+        {kpis.map((kpi) => (
+          <div className="gtr-kpi" key={kpi.label}>
+            <p>{kpi.label}</p>
+            <strong>
+              {kpi.value}
+              <small>{kpi.unit}</small>
+            </strong>
+          </div>
+        ))}
+        <div className="gtr-kpi gtr-gen">
+          <p>
+            <span>세대별 분포</span>
+            <span>총 {generationTotal}명</span>
+          </p>
+          <StackedBar height="2.5mm" items={data.generationStats} />
+          <div className="gtr-gen-legend">
+            {data.generationStats.map((generation) => (
+              <span key={generation.generationNumber ?? "missing"}>
+                <i
+                  style={{
+                    backgroundColor: getGenerationColor(generation.generationNumber),
+                  }}
+                />
+                {generation.generationNumber === null
+                  ? "미지정"
+                  : `G${generation.generationNumber}`}{" "}
+                {generation.profileCount}명
+                <em>{formatPercent(generation.profileCount, generationTotal)}</em>
+              </span>
+            ))}
+          </div>
         </div>
       </div>
 
-      <div className="gtr-card">
-        <h2>
-          세대별 분포 <span>총 {generationTotal}명</span>
-        </h2>
-        {data.generationStats.length > 0 ? (
-          <>
-            <StackedBar height="3mm" items={data.generationStats} />
-            <div className="gtr-gen-list">
-              {data.generationStats.map((generation) => (
-                <div key={generation.generationNumber ?? "missing"}>
-                  <i
-                    style={{
-                      backgroundColor: getGenerationColor(generation.generationNumber),
-                    }}
-                  />
-                  <span>{generation.label}</span>
-                  <b>{generation.profileCount}명</b>
-                  <em>{formatPercent(generation.profileCount, generationTotal)}</em>
-                </div>
-              ))}
-            </div>
-          </>
-        ) : (
-          <p className="gtr-empty">세대 통계가 없습니다.</p>
-        )}
+      <div className="gtr-section-title">
+        <h2>계보 명단</h2>
+        <span>들여쓰기 = 코칭 관계(코치 아래에 코치이) · 색 = 세대</span>
       </div>
+      <table className="gtr-table">
+        <colgroup>
+          <col style={{ width: "27%" }} />
+          <col style={{ width: "9%" }} />
+          <col style={{ width: "11%" }} />
+          <col style={{ width: "22%" }} />
+          <col style={{ width: "21%" }} />
+          <col style={{ width: "10%" }} />
+        </colgroup>
+        <thead>
+          <tr>
+            <th>회원 (계보)</th>
+            <th>역할</th>
+            <th>국가</th>
+            <th>계보 소속 · 그룹</th>
+            <th>소속 교회</th>
+            <th className="gtr-num">코치이</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row) => {
+            const { node } = row;
+            const classNames = [
+              row.depth === 0 ? "gtr-root" : "",
+              selectedNode?.id === node.id ? "gtr-selected" : "",
+            ]
+              .filter(Boolean)
+              .join(" ");
+            return (
+              <tr className={classNames || undefined} key={row.key}>
+                <td className="gtr-name-cell">
+                  <div
+                    className="gtr-name"
+                    style={{ paddingLeft: `${row.depth * 4.5}mm` }}
+                  >
+                    {row.depth > 0 ? (
+                      <span className="gtr-branch">{row.isLastSibling ? "└" : "├"}</span>
+                    ) : null}
+                    <span
+                      className="gtr-badge"
+                      style={{ backgroundColor: getGenerationColor(node.generationNumber) }}
+                    >
+                      {generationBadge(node.generationNumber)}
+                    </span>
+                    <span>
+                      <b>{node.label}</b>
+                      {row.repeated ? <small>위에 이미 표시된 회원</small> : null}
+                      {row.coachNames.length > 1 ? (
+                        <small>코치: {row.coachNames.join(", ")}</small>
+                      ) : null}
+                    </span>
+                  </div>
+                </td>
+                <td>
+                  {node.primaryRole ? getRoleLabel(node.primaryRole) : (
+                    <span className="gtr-muted">미지정</span>
+                  )}
+                  {node.ministryPosition ? (
+                    <span className="gtr-sub">{node.ministryPosition}</span>
+                  ) : null}
+                </td>
+                <td>
+                  {node.countryName ? (
+                    node.countryCode ? `${node.countryName} (${node.countryCode})` : node.countryName
+                  ) : (
+                    <span className="gtr-muted">미지정</span>
+                  )}
+                </td>
+                <td>
+                  {node.churchName ? node.churchName : <span className="gtr-muted">미지정</span>}
+                  {node.groupName ? <span className="gtr-sub">{node.groupName}</span> : null}
+                </td>
+                <td>
+                  {node.profileChurchName ? (
+                    node.profileChurchName
+                  ) : (
+                    <span className="gtr-muted">{displayValue(null)}</span>
+                  )}
+                </td>
+                <td className="gtr-num">
+                  {node.activeCoacheeCount > 0 ? `${node.activeCoacheeCount}명` : (
+                    <span className="gtr-muted">0명</span>
+                  )}
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
 
-      <div className="gtr-card">
-        <h2>선택 회원</h2>
-        {selectedNode ? (
-          <>
-            <p className="gtr-person-name">{selectedNode.label}</p>
-            <div className="gtr-person-tags">
-              <span
-                style={{
-                  backgroundColor: getGenerationColor(selectedNode.generationNumber),
-                }}
-              >
-                {selectedNode.generationNumber
-                  ? `${selectedNode.generationNumber}세대`
-                  : "세대 미지정"}
-              </span>
-              {selectedNode.primaryRole ? (
-                <span className="gtr-tag-plain">
-                  {getRoleLabel(selectedNode.primaryRole)}
-                </span>
-              ) : null}
-            </div>
-            <dl className="gtr-list">
-              <div>
-                <dt>국가</dt>
-                <dd>
-                  {selectedNode.countryName
-                    ? selectedNode.countryCode
-                      ? `${selectedNode.countryName} (${selectedNode.countryCode})`
-                      : selectedNode.countryName
-                    : "미지정"}
-                </dd>
-              </div>
-              <div>
-                <dt>계보 소속</dt>
-                <dd>{displayValue(selectedNode.churchName)}</dd>
-              </div>
-              <div>
-                <dt>그룹</dt>
-                <dd>{displayValue(selectedNode.groupName)}</dd>
-              </div>
-              <div>
-                <dt>소속 교회</dt>
-                <dd>{displayValue(selectedNode.profileChurchName)}</dd>
-              </div>
-              <div>
-                <dt>코치이</dt>
-                <dd>{selectedNode.activeCoacheeCount}명</dd>
-              </div>
-            </dl>
-          </>
-        ) : (
-          <p className="gtr-empty">
-            선택된 회원이 없습니다. 트리에서 회원을 선택한 뒤 인쇄하면 상세 정보가 함께 나옵니다.
-          </p>
-        )}
-      </div>
+      {missingGeneration.length > 0 ? (
+        <div className="gtr-check">
+          <h2>확인 필요 · 세대 미지정 {missingGeneration.length}명</h2>
+          <ul>
+            {missingGeneration.map((node) => (
+              <li key={node.id}>
+                {node.label}
+                {coachless.has(node.id) ? " · 담당 코치 없음" : ""}
+                {" "}— 배정 관리에서 세대를 입력하면 계보에 정확히 표시됩니다.
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
 
       <p className="gtr-footer">
         계보 소속 = 그룹이 속한 교회 기준 · 소속 교회 = 회원 본인 소속 교회 기준
+        {selectedNode ? ` · 노란 줄 = 선택한 회원(${selectedNode.label})` : ""}
       </p>
-    </aside>
+    </div>
   );
 }

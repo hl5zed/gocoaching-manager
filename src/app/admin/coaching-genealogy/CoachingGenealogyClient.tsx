@@ -12,11 +12,14 @@ import { GenealogyAssignPanel } from "./GenealogyAssignPanel";
 import { GenealogyMapPrintReport } from "./GenealogyMapPrintReport";
 import { GenealogyMapView } from "./GenealogyMapView";
 import { GenealogyStatsPanel } from "./GenealogyStatsPanel";
+import {
+  GenealogySummaryBand,
+  GenealogyTreeListView,
+} from "./GenealogyTreeListView";
 import { GenealogyTreeView } from "./GenealogyTreeView";
 import {
+  GenealogyTreePrintBody,
   GenealogyTreePrintHeader,
-  GenealogyTreePrintSide,
-  GenealogyTreePrintTitle,
 } from "./GenealogyTreePrintReport";
 import { GenerationHistoryPanel } from "./GenerationHistoryPanel";
 
@@ -207,6 +210,8 @@ export function CoachingGenealogyClient({
   }
   const { t } = useI18n();
   const [printedAt, setPrintedAt] = useState("");
+  // 계보 트리 탭 보기 방식: 명단(기본) 또는 그림(피라미드)
+  const [treeMode, setTreeMode] = useState<"list" | "chart">("list");
   const selectedNode =
     data.nodes.find((node) => node.id === searchParams.get("selectedNodeId")) ??
     null;
@@ -1110,36 +1115,83 @@ export function CoachingGenealogyClient({
               filterSummary={filterSummary}
               printedAt={printedAt}
             />
-            <div className="genealogy-print-content grid gap-6 xl:grid-cols-[minmax(0,1fr)_380px]">
-              <section className="genealogy-print-main min-h-[680px] rounded-card border border-line-base bg-surface-card p-4">
-                <div className="mb-4">
-                  <h2 className="text-xl font-semibold">
-                    {t("genealogy.tree", "계보 트리")}
-                  </h2>
-                  <p className="mt-1 text-sm text-ink-muted">
-                    {t("genealogy.nodeClickHelp", "노드를 클릭하면 오른쪽 패널에서 상세 정보를 확인할 수 있습니다.")}
-                    {" "}
-                    {t("genealogy.currentSelection", "현재 선택")}: {getNodeLabel(selectedNode)}
-                  </p>
-                </div>
-                <GenealogyTreePrintTitle />
-                <GenealogyTreeView
-                  diagnostics={data.diagnostics}
-                  edges={data.edges}
-                  filterCountryId={data.filters.countryId}
-                  filterGenerationNumber={data.filters.generationNumber}
-                  nodes={data.nodes}
-                  onSelectNode={selectNode}
-                  relationshipStatus={data.filters.status}
-                  selectedNodeId={selectedNode?.id ?? null}
-                />
-              </section>
+            {/* 화면용(인쇄에서는 GenealogyTreePrintBody가 대신 나온다) */}
+            <div className="genealogy-print-content space-y-4">
+              <GenealogySummaryBand data={data} />
+              <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-4 xl:grid-cols-[minmax(0,1fr)_320px]">
+                <section className="genealogy-print-main min-w-0 rounded-card border border-line-base bg-surface-card p-4">
+                  {/* 설명 글 길이와 상관없이 명단/그림 버튼은 항상 오른쪽 위 같은 자리에 둔다. */}
+                  <div className="mb-3 flex items-start justify-between gap-3">
+                    <div className="min-w-0 flex-1">
+                      <h2 className="text-xl font-semibold">
+                        {t("genealogy.tree", "계보 트리")}
+                      </h2>
+                      <p className="mt-1 text-sm text-ink-muted">
+                        {treeMode === "list"
+                          ? "코치 아래에 코치이가 들여 써집니다. 이름을 누르면 오른쪽에 상세 정보가 나옵니다."
+                          : t("genealogy.nodeClickHelp", "노드를 클릭하면 오른쪽 패널에서 상세 정보를 확인할 수 있습니다.")}
+                        {" "}
+                        {t("genealogy.currentSelection", "현재 선택")}: {getNodeLabel(selectedNode)}
+                      </p>
+                    </div>
+                    <div
+                      aria-label="계보 보기 방식"
+                      className="flex flex-none overflow-hidden rounded-md border border-line-base text-sm"
+                      role="group"
+                    >
+                      {(
+                        [
+                          { value: "list", label: "명단" },
+                          { value: "chart", label: "그림" },
+                        ] as const
+                      ).map((option) => (
+                        <button
+                          aria-pressed={treeMode === option.value}
+                          className={`px-3 py-1.5 ${
+                            treeMode === option.value
+                              ? "bg-surface-sunken font-semibold text-ink-strong"
+                              : "bg-surface-card text-ink-muted hover:bg-surface-app"
+                          }`}
+                          key={option.value}
+                          onClick={() => setTreeMode(option.value)}
+                          type="button"
+                        >
+                          {option.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  {treeMode === "list" ? (
+                    <GenealogyTreeListView
+                      data={data}
+                      key={filterSummary}
+                      onSelectNode={selectNode}
+                      selectedNodeId={selectedNode?.id ?? null}
+                    />
+                  ) : (
+                    <GenealogyTreeView
+                      diagnostics={data.diagnostics}
+                      edges={data.edges}
+                      filterCountryId={data.filters.countryId}
+                      filterGenerationNumber={data.filters.generationNumber}
+                      nodes={data.nodes}
+                      onSelectNode={selectNode}
+                      relationshipStatus={data.filters.status}
+                      selectedNodeId={selectedNode?.id ?? null}
+                    />
+                  )}
+                </section>
 
-              <div className="no-print">
-                <GenealogyStatsPanel data={data} selectedNode={selectedNode} />
+                <div className="no-print">
+                  <GenealogyStatsPanel
+                    data={data}
+                    onSelectNode={selectNode}
+                    selectedNode={selectedNode}
+                  />
+                </div>
               </div>
-              <GenealogyTreePrintSide data={data} selectedNode={selectedNode} />
             </div>
+            <GenealogyTreePrintBody data={data} selectedNode={selectedNode} />
           </div>
         )
       ) : view === "map" ? (
