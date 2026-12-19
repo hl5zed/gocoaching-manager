@@ -70,6 +70,7 @@ type PlanRow = Pick<
   | "core_values_json"
   | "main_goal"
   | "main_goal_description"
+  | "version_number"
   | "status"
   | "created_at"
   | "updated_at"
@@ -223,7 +224,7 @@ export async function getCoachMoksilgiDetail(
   const { data: plan, error: planError } = await serviceClient
     .from("moksilgi_plans")
     .select(
-      "id, profile_id, title, subtitle, period_start, period_end, written_at, author_name, region_name, team_name, regional_leader_name, coach_name, role_label, generation_label, mission_statement, mission_bible_verse, mission_description, vision_year, vision_statement, vision_metrics, vision_target, vision_description, core_values_json, main_goal, main_goal_description, status, created_at, updated_at",
+      "id, profile_id, title, subtitle, period_start, period_end, written_at, author_name, region_name, team_name, regional_leader_name, coach_name, role_label, generation_label, mission_statement, mission_bible_verse, mission_description, vision_year, vision_statement, vision_metrics, vision_target, vision_description, core_values_json, main_goal, main_goal_description, status, version_number, created_at, updated_at",
     )
     .eq("id", planId)
     .is("deleted_at", null)

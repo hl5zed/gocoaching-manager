@@ -901,10 +901,12 @@ export default async function CoachMoksilgiDetailPage({
                   <h3 className="text-sm font-medium text-ink-muted">새 피드백 작성</h3>
                   <form action={saveReviewAction} className="space-y-4">
                     <input name="plan_id" type="hidden" value={planId} />
+                    {/* 화면에 보이는 기획안 내용과 같은 조회에서 읽은 버전 번호.
+                        이후 코치이가 수정하면 DB 함수가 버전 불일치로 저장을 거절한다. */}
                     <input
                       name="expected_version_number"
                       type="hidden"
-                      value={reviewStatusResult.data.plan_version_number}
+                      value={plan.version_number}
                     />
                     <div>
                       <label className="block text-sm font-medium text-ink-muted" htmlFor="coach-feedback">
