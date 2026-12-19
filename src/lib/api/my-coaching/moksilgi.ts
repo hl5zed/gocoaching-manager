@@ -1021,90 +1021,83 @@ export async function saveMyMoksilgiDetailGoal(
     };
   }
 
-  const { data: areas, error: areasError } = await areaTable(context.serviceClient)
-    .select(AREA_SELECT)
-    .eq("plan_id", plan.id)
-    .is("deleted_at", null)
-    .order("sort_order", { ascending: true });
-
-  if (
-    areasError ||
-    !(areas ?? []).some(
-      (area) => area.id === areaId && !HIDDEN_AREA_KEYS.has(area.area_key),
-    )
-  ) {
-    return {
-      ok: false,
-      error: { code: "NOT_FOUND", message: "목표 영역을 찾을 수 없습니다." },
-    };
-  }
-
-  const now = new Date().toISOString();
-  const payload = {
-    title: title.value,
-    description: description.value,
-    annual_target: annualTarget.value,
-    monthly_target: monthlyTarget.value,
-    unit: unit.value,
-    measurement_type: measurementType,
-    strategies_json: strategiesFromForm(formData) as unknown as NonNullable<Json>,
-    updated_at: now,
-  };
-
-  if (detailGoalId.length > 0) {
-    const { data: updatedGoal, error } = await detailGoalTable(context.serviceClient)
-      .update(payload)
-      .eq("id", detailGoalId)
-      .eq("plan_id", plan.id)
-      .eq("area_id", areaId)
-      .is("deleted_at", null)
-      .select("id")
-      .maybeSingle();
-
-    if (error || !updatedGoal) {
-      return { ok: false, error: { code: "SAVE_FAILED", message: "세부 목표를 저장할 수 없습니다." } };
-    }
-
-    await markPlanSelfUpdated({
-      changeReason: "세부 목표 수정",
-      plan,
-      profileId: context.profileId,
-      serviceClient: context.serviceClient,
-    });
-    return { ok: true, planId: plan.id };
-  }
-
-  const detailGoalsForArea = (await detailGoalTable(context.serviceClient)
-    .select(DETAIL_GOAL_SELECT)
-    .eq("plan_id", plan.id)
-    .is("deleted_at", null)
-    .order("sort_order", { ascending: true })).data?.filter(
-    (goal) => goal.area_id === areaId,
-  ) ?? [];
-  const insertPayload: InsertDto<"moksilgi_detail_goals"> = {
-    ...payload,
-    plan_id: plan.id,
-    area_id: areaId,
-    sort_order: detailGoalsForArea.length + 1,
-    created_at: now,
-    deleted_at: null,
-  };
-  const { data: createdGoal, error } = await detailGoalTable(context.serviceClient)
-    .insert(insertPayload)
-    .select("id")
-    .single();
-
-  if (error || !createdGoal) {
-    return { ok: false, error: { code: "SAVE_FAILED", message: "세부 목표를 저장할 수 없습니다." } };
-  }
-
-  await markPlanSelfUpdated({
-    changeReason: "세부 목표 추가",
-    plan,
+  // 영역 확인·세부 목표 추가/수정·버전 올리기·스냅샷 저장을 DB 함수(0080) 한 트랜잭션으로 처리한다.
+  // 버전 이력 저장이 실패하면 세부 목표 변경도 함께 되돌려진다.
+  return saveDetailGoalInTransaction({
+    action: "upsert",
+    areaId,
+    detailGoalId,
+    failureMessage: "세부 목표를 저장할 수 없습니다.",
+    planId: plan.id,
     profileId: context.profileId,
     serviceClient: context.serviceClient,
+    values: {
+      title: title.value,
+      description: description.value,
+      annual_target: annualTarget.value,
+      monthly_target: monthlyTarget.value,
+      unit: unit.value,
+      measurement_type: measurementType,
+      strategies_json: strategiesFromForm(formData),
+    },
   });
-  return { ok: true, planId: plan.id };
+}
+
+async function saveDetailGoalInTransaction({
+  action,
+  areaId,
+  detailGoalId,
+  failureMessage,
+  planId,
+  profileId,
+  serviceClient,
+  values,
+}: {
+  action: "upsert" | "delete";
+  areaId: string;
+  detailGoalId: string;
+  failureMessage: string;
+  planId: string;
+  profileId: string;
+  serviceClient: ServiceSupabaseClient;
+  values: Json;
+}): Promise<SaveMoksilgiResult> {
+  const { data, error } = await serviceClient.rpc("save_my_moksilgi_detail_goal", {
+    p_plan_id: planId,
+    p_profile_id: profileId,
+    p_area_id: areaId,
+    p_detail_goal_id: detailGoalId.length > 0 ? detailGoalId : null,
+    p_action: action,
+    p_values: values,
+  });
+
+  if (error) {
+    const message = error.message ?? "";
+    if (message.includes("MOKSILGI_DETAIL_GOAL_PLAN_NOT_FOUND")) {
+      return { ok: false, error: { code: "NOT_FOUND", message: "목실기 정보를 찾을 수 없습니다." } };
+    }
+    if (message.includes("MOKSILGI_DETAIL_GOAL_AREA_NOT_FOUND")) {
+      return { ok: false, error: { code: "NOT_FOUND", message: "목표 영역을 찾을 수 없습니다." } };
+    }
+    if (message.includes("MOKSILGI_DETAIL_GOAL_NOT_FOUND")) {
+      return { ok: false, error: { code: "NOT_FOUND", message: "세부 목표를 찾을 수 없습니다." } };
+    }
+    console.error("[MOKSILGI_DETAIL_GOAL_SAVE_FAILED]", {
+      action,
+      planId,
+      areaId,
+      detailGoalId,
+      error: toSafeDbErrorLog(error),
+    });
+    return { ok: false, error: { code: "SAVE_FAILED", message: failureMessage } };
+  }
+
+  if (!data || data.length !== 1) {
+    console.error("[MOKSILGI_DETAIL_GOAL_SAVE_EMPTY_RESULT]", { action, planId });
+    return { ok: false, error: { code: "SAVE_FAILED", message: failureMessage } };
+  }
+
+  return { ok: true, planId };
 }
 
 export async function deleteMyMoksilgiDetailGoal(
@@ -1139,58 +1132,17 @@ export async function deleteMyMoksilgiDetailGoal(
     };
   }
 
-  const { data: existingGoals, error: existingGoalsError } = await detailGoalTable(
-    context.serviceClient,
-  )
-    .select(DETAIL_GOAL_SELECT)
-    .eq("plan_id", plan.id)
-    .is("deleted_at", null)
-    .order("sort_order", { ascending: true });
-
-  const targetGoal = existingGoalsError
-    ? undefined
-    : existingGoals?.find(
-        (goal) => goal.id === detailGoalId && goal.area_id === areaId,
-      );
-
-  if (!targetGoal) {
-    return {
-      ok: false,
-      error: { code: "NOT_FOUND", message: "세부 목표를 찾을 수 없습니다." },
-    };
-  }
-
-  const now = new Date().toISOString();
-  // RETURNING(.select())을 요청하면 업데이트된 새 행이 SELECT 정책(deleted_at IS NULL)을
-  // 더 이상 만족하지 않아 Postgres가 "new row violates row-level security policy" 에러로
-  // UPDATE 전체를 롤백한다. RETURNING 없이 실행해야 소프트 삭제가 실제로 반영된다.
-  const { error } = await detailGoalTable(context.serviceClient)
-    .update({ deleted_at: now, updated_at: now })
-    .eq("id", detailGoalId)
-    .eq("plan_id", plan.id)
-    .eq("area_id", areaId)
-    .is("deleted_at", null);
-
-  if (error) {
-    console.error("[MOKSILGI_DETAIL_GOAL_DELETE_FAILED]", {
-      detailGoalId,
-      planId: plan.id,
-      areaId,
-      error: toSafeDbErrorLog(error),
-    });
-    return {
-      ok: false,
-      error: { code: "SAVE_FAILED", message: "세부 목표를 삭제할 수 없습니다." },
-    };
-  }
-
-  await markPlanSelfUpdated({
-    changeReason: "세부 목표 삭제",
-    plan,
+  // 세부 목표 소프트 삭제·버전 올리기·스냅샷 저장을 DB 함수(0080) 한 트랜잭션으로 처리한다.
+  return saveDetailGoalInTransaction({
+    action: "delete",
+    areaId,
+    detailGoalId,
+    failureMessage: "세부 목표를 삭제할 수 없습니다.",
+    planId: plan.id,
     profileId: context.profileId,
     serviceClient: context.serviceClient,
+    values: null,
   });
-  return { ok: true, planId: plan.id };
 }
 
 // 목표 영역 이름·설명이 기본값(영적/지적/육체적/사회적)과 다르면 사용자가 직접 정한 영역이다.

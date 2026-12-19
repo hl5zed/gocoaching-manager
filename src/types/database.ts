@@ -2273,6 +2273,31 @@ export type Database = {
           version_number: number;
         }[];
       };
+      record_my_moksilgi_self_update: {
+        Args: {
+          p_plan_id: string;
+          p_profile_id: string;
+          p_change_reason: string;
+        };
+        Returns: {
+          version_id: string;
+          version_number: number;
+        }[];
+      };
+      save_my_moksilgi_detail_goal: {
+        Args: {
+          p_plan_id: string;
+          p_profile_id: string;
+          p_area_id: string;
+          p_detail_goal_id: string | null;
+          p_action: string;
+          p_values: Json;
+        };
+        Returns: {
+          detail_goal_id: string;
+          version_number: number;
+        }[];
+      };
       save_my_moksilgi_monthly_area_records: {
         Args: {
           p_plan_id: string;
