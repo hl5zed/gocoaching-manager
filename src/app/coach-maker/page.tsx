@@ -17,6 +17,7 @@ import { PageHeader } from "@/components/layout";
 import { I18nText } from "@/lib/i18n/I18nProvider";
 import { ActionMemoDrafts, ActionMemoTaskSummary } from "./ActionMemoDrafts";
 import { DashboardTabs, type CoachMakerDashboardTabId } from "./DashboardTabs";
+import { MemberRecordsList, type MemberRecordCareStatus } from "./MemberRecordsList";
 
 // DashboardTabs는 화면(client) 파일이라 서버에서 그 함수를 부를 수 없어 주소 해석을 여기 둔다.
 const DASHBOARD_TAB_IDS: readonly CoachMakerDashboardTabId[] = ["coachees", "coaches", "moksilgi", "memos"];
@@ -141,6 +142,12 @@ function hasProgressInput(row: CoachMakerMoksilgiProgressRow) {
     progressMonthRates(row).some((rate) => safeNumber(rate) > 0) ||
     safeNumber(row.cumulative_rate) > 0
   );
+}
+
+/** 코치이 목록 필터 기준. 위 요약(관심 필요·미입력 수)과 같은 판정을 쓴다. */
+function memberCareStatus(row: CoachMakerMoksilgiProgressRow): MemberRecordCareStatus {
+  if (!hasProgressInput(row)) return "missing";
+  return safeNumber(row.up_to_current_rate) < 50 ? "attention" : "ok";
 }
 
 function buildSummaryFromProgress(
@@ -442,37 +449,24 @@ function MemberRecordsSection({
           확인할 수 있는 코치이 목실기가 없습니다.
         </p>
       ) : (
-        <ul className="mt-5 grid max-h-[28rem] gap-3 overflow-y-auto pr-1 sm:grid-cols-2 xl:grid-cols-3">
-          {[...rows]
+        <MemberRecordsList
+          items={[...rows]
             .sort((left, right) => personName(left).localeCompare(personName(right), "ko"))
-            .map((row) => (
-            <li
-              className="flex items-center justify-between gap-3 rounded-control border border-line-soft bg-surface-app px-3 py-3"
-              key={row.plan_id}
-            >
-              <div className="min-w-0">
-                <p className="truncate font-semibold text-ink-strong">{personName(row)}</p>
-                {row.email ? (
-                  <p className="truncate text-xs text-ink-faint">{row.email}</p>
-                ) : null}
-                <p className="mt-1 truncate text-xs text-ink-muted">
-                  {[row.organization_name, row.church_name]
-                    .map((value) => value?.trim())
-                    .filter(Boolean)
-                    .join(" / ") || "-"}{" "}
-                  · {displayOptional(row.region_name, "-")}
-                </p>
-              </div>
-              <Link
-                aria-label={`${personName(row)} 목실기 기록 보기`}
-                className="inline-flex shrink-0 rounded-control border border-line-base bg-surface-card px-3 py-1.5 text-sm font-medium text-ink-base hover:bg-surface-sunken"
-                href={`/coach-maker/moksilgi-progress/${encodeURIComponent(row.plan_id)}?year=${year}`}
-              >
-                기록 보기
-              </Link>
-            </li>
-          ))}
-        </ul>
+            .map((row) => ({
+              affiliation: `${
+                [row.organization_name, row.church_name]
+                  .map((value) => value?.trim())
+                  .filter(Boolean)
+                  .join(" / ") || "-"
+              } · ${displayOptional(row.region_name, "-")}`,
+              careStatus: memberCareStatus(row),
+              email: row.email,
+              name: personName(row),
+              planId: row.plan_id,
+              upToCurrentRate: safeNumber(row.up_to_current_rate),
+            }))}
+          year={year}
+        />
       )}
     </section>
   );
