@@ -2287,6 +2287,17 @@ export type Database = {
         Args: { p_plan_id: string; p_year: number; p_month: number };
         Returns: undefined;
       };
+      toggle_my_moksilgi_daily_check: {
+        Args: {
+          p_plan_id: string;
+          p_detail_goal_id: string;
+          p_year: number;
+          p_month: number;
+          p_day: number;
+          p_checked: boolean;
+        };
+        Returns: undefined;
+      };
     };
     Enums: GeneratedPublic["Enums"];
     CompositeTypes: GeneratedPublic["CompositeTypes"];
