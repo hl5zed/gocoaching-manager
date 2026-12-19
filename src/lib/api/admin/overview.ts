@@ -7,7 +7,6 @@ import {
   type AdminProfileScopeFilter,
 } from "@/lib/auth/admin-scope";
 import type { RequireAdminProfileResult } from "@/lib/auth/require-admin-profile";
-import { fetchAllByIdChunks, fetchAllPages } from "@/lib/supabase/fetch-in-chunks";
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
 import {
   getCurrentMonthInTimezone,
@@ -17,9 +16,7 @@ import {
 } from "@/lib/timezone";
 import type {
   Database,
-  PersonalRecordStatus,
   UserRole,
-  WeeklyLogStatus,
 } from "@/types/database";
 
 type AuthorizedAdminProfile = Extract<RequireAdminProfileResult, { ok: true }>;
@@ -117,41 +114,16 @@ const NEW_MEMBER_DAYS = 7;
 
 type ServiceClient = SupabaseClient<Database>;
 
-/**
- * 범위 관리자 소속 회원 id를 모두 읽는다.
- * Supabase는 한 번에 최대 1000행만 돌려주므로 id 순으로 1000행씩 끝까지 나눠 읽는다.
- */
-async function loadScopedProfileIds(
-  client: ServiceClient,
-  orFilter: string,
-): Promise<string[] | null> {
-  const { data, error } = await fetchAllPages<{ id: string }>((from, to) =>
-    client
-      .from("profiles")
-      .select("id")
-      .is("deleted_at", null)
-      .or(orFilter)
-      .order("id", { ascending: true })
-      .range(from, to),
-  );
-
-  return error ? null : data.map((row) => row.id);
-}
-
 type OverviewScope =
-  | {
-      ok: true;
-      scope: AdminProfileScopeFilter;
-      /** 범위 관리자 소속 회원 id. 전체·범위 없음 관리자는 null */
-      scopedProfileIds: string[] | null;
-    }
+  | { ok: true; scope: AdminProfileScopeFilter }
   | { ok: false };
 
 /**
- * 관리자 범위와 범위 안 회원 id를 읽는다.
+ * 관리자 범위를 읽는다.
  * React cache로 감싸 같은 요청(같은 admin 객체) 안에서는 한 번만 계산하므로,
- * 운영 지표와 최근 활동이 함께 불려도 범위 계산·회원 목록 조회가 중복되지 않는다.
+ * 운영 지표와 최근 활동이 함께 불려도 범위 계산이 중복되지 않는다.
  * 요청이 끝나면 버려지므로 다른 요청·다른 관리자와 공유되지 않는다.
+ * 범위 안 회원 id 목록은 읽지 않는다. 범위 판정은 각 조회가 DB 안에서 한다.
  */
 const loadOverviewScope = cache(
   async (admin: AuthorizedAdminProfile): Promise<OverviewScope> => {
@@ -161,21 +133,7 @@ const loadOverviewScope = cache(
       admin.roles,
     );
 
-    if (scope.kind !== "scoped") {
-      return { ok: true, scope, scopedProfileIds: null };
-    }
-
-    const { client } = createSupabaseServiceClient();
-
-    if (!client) {
-      return { ok: false };
-    }
-
-    const scopedProfileIds = await loadScopedProfileIds(client, scope.orFilter);
-
-    return scopedProfileIds === null
-      ? { ok: false }
-      : { ok: true, scope, scopedProfileIds };
+    return { ok: true, scope };
   },
 );
 
@@ -201,154 +159,40 @@ export type AdminOperationalMetricsResult = {
   error: string | null;
 };
 
-type RelationshipPair = {
-  coach_profile_id: string;
-  coachee_profile_id: string;
-};
+type OverviewMetricsScopeItem = { column: string; id: string };
 
-async function loadActiveRelationships(
-  client: ServiceClient,
-  coacheeIds: string[] | null,
-): Promise<RelationshipPair[] | null> {
-  // 페이지 경계에서 중복·누락이 없도록 고유 칼럼(id)으로 정렬해 1000행씩 읽는다.
-  const baseQuery = () =>
-    client
-      .from("coaching_relationships")
-      .select("coach_profile_id, coachee_profile_id")
-      .eq("status", "active")
-      .is("deleted_at", null);
+const OVERVIEW_SCOPE_COLUMNS = new Set([
+  "country_id",
+  "region_id",
+  "organization_id",
+  "church_id",
+  "group_id",
+  "cohort_id",
+]);
+const OVERVIEW_SCOPE_CONDITION =
+  /^([a-z_]+)\.eq\.([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
 
-  const { data, error } =
-    coacheeIds === null
-      ? await fetchAllPages<RelationshipPair>((from, to) =>
-          baseQuery().order("id", { ascending: true }).range(from, to),
-        )
-      : await fetchAllByIdChunks<RelationshipPair>(coacheeIds, (ids, from, to) =>
-          baseQuery()
-            .in("coachee_profile_id", ids)
-            .order("id", { ascending: true })
-            .range(from, to),
-        );
+/**
+ * 범위 필터 문자열(`church_id.eq.<uuid>,group_id.eq.<uuid>`)을 DB 함수용 목록으로 바꾼다.
+ * 알려진 범위 칸이면서 uuid 모양인 조각만 받는다.
+ * 하나라도 형식이 맞지 않으면 null을 돌려 지표를 보여 주지 않는다(범위보다 넓게 세지 않게).
+ */
+function parseOverviewScopeFilter(
+  orFilter: string,
+): OverviewMetricsScopeItem[] | null {
+  const items: OverviewMetricsScopeItem[] = [];
 
-  return error ? null : data;
-}
+  for (const part of orFilter.split(",")) {
+    const match = OVERVIEW_SCOPE_CONDITION.exec(part.trim());
 
-type WeeklyLogSubmissionRow = {
-  coachee_profile_id: string;
-  status: WeeklyLogStatus;
-  submitted_at: string | null;
-};
-
-async function loadSubmittedCoacheeIds(
-  client: ServiceClient,
-  coacheeIds: string[],
-  weekStart: string,
-  weekEnd: string,
-): Promise<Set<string> | null> {
-  // 코치 대시보드와 같은 기준: 이번 주와 겹치는 기록 중 제출된 것
-  const { data, error } = await fetchAllByIdChunks<WeeklyLogSubmissionRow>(
-    coacheeIds,
-    (ids, from, to) =>
-      client
-        .from("weekly_logs")
-        .select("coachee_profile_id, status, submitted_at")
-        .in("coachee_profile_id", ids)
-        .lte("week_start", weekEnd)
-        .gte("week_end", weekStart)
-        .is("deleted_at", null)
-        .order("id", { ascending: true })
-        .range(from, to),
-  );
-
-  if (error) {
-    return null;
-  }
-
-  const submitted = new Set<string>();
-
-  for (const row of data) {
-    if (row.status === "submitted" || row.submitted_at) {
-      submitted.add(row.coachee_profile_id);
+    if (!match || !OVERVIEW_SCOPE_COLUMNS.has(match[1])) {
+      return null;
     }
+
+    items.push({ column: match[1], id: match[2] });
   }
 
-  return submitted;
-}
-
-type PersonalRecordSubmissionRow = {
-  profile_id: string;
-  status: PersonalRecordStatus;
-  submitted_at: string | null;
-};
-
-function collectSubmittedProfileIds(result: {
-  data: PersonalRecordSubmissionRow[];
-  error: unknown;
-}): Set<string> | null {
-  if (result.error) {
-    return null;
-  }
-
-  const submitted = new Set<string>();
-
-  for (const row of result.data) {
-    if (row.status === "submitted" || row.submitted_at) {
-      submitted.add(row.profile_id);
-    }
-  }
-
-  return submitted;
-}
-
-// 개인 기록은 코치 대시보드와 같은 기준으로 코치에게 공유된 기록만 집계한다.
-async function loadDailySubmittedProfileIds(
-  client: ServiceClient,
-  coacheeIds: string[],
-  weekStart: string,
-  weekEnd: string,
-): Promise<Set<string> | null> {
-  const result = await fetchAllByIdChunks<PersonalRecordSubmissionRow>(
-    coacheeIds,
-    (ids, from, to) =>
-      client
-        .from("daily_records")
-        .select("profile_id, status, submitted_at")
-        .in("profile_id", ids)
-        .eq("shared_with_coach", true)
-        .eq("visibility", "coach")
-        .gte("record_date", weekStart)
-        .lte("record_date", weekEnd)
-        .is("deleted_at", null)
-        .order("id", { ascending: true })
-        .range(from, to),
-  );
-
-  return collectSubmittedProfileIds(result);
-}
-
-async function loadMonthlySubmittedProfileIds(
-  client: ServiceClient,
-  coacheeIds: string[],
-  year: number,
-  month: number,
-): Promise<Set<string> | null> {
-  const result = await fetchAllByIdChunks<PersonalRecordSubmissionRow>(
-    coacheeIds,
-    (ids, from, to) =>
-      client
-        .from("monthly_reflections")
-        .select("profile_id, status, submitted_at")
-        .in("profile_id", ids)
-        .eq("shared_with_coach", true)
-        .eq("visibility", "coach")
-        .eq("year", year)
-        .eq("month", month)
-        .is("deleted_at", null)
-        .order("id", { ascending: true })
-        .range(from, to),
-  );
-
-  return collectSubmittedProfileIds(result);
+  return items.length > 0 ? items : null;
 }
 
 /**
@@ -371,7 +215,8 @@ export async function getAdminOperationalMetrics(
     return { metrics: null, error: "지금 운영 지표를 불러올 수 없습니다." };
   }
 
-  const { scope, scopedProfileIds } = overviewScope;
+  const { scope } = overviewScope;
+  const failure = { metrics: null, error: "지금 운영 지표를 불러올 수 없습니다." };
   const timezone = getEffectiveTimezone(null);
   const weekRange = getCurrentWeekRangeInTimezone(timezone);
   const emptyMetrics: AdminOperationalMetrics = {
@@ -392,6 +237,14 @@ export async function getAdminOperationalMetrics(
     return { metrics: emptyMetrics, error: null };
   }
 
+  // 전체 관리자는 null(범위 조건 없음), 범위 관리자는 범위 칸 목록.
+  const metricsScopes =
+    scope.kind === "scoped" ? parseOverviewScopeFilter(scope.orFilter) : null;
+
+  if (scope.kind === "scoped" && metricsScopes === null) {
+    return failure;
+  }
+
   const since = new Date(
     Date.now() - NEW_MEMBER_DAYS * 24 * 60 * 60 * 1000,
   ).toISOString();
@@ -405,54 +258,33 @@ export async function getAdminOperationalMetrics(
     newMembersQuery = newMembersQuery.or(scope.orFilter);
   }
 
-  const [newMembersResult, relationships] = await Promise.all([
+  // 관계·제출 숫자 6개는 DB 함수(0083)가 범위 판정과 집계를 한 번에 한다.
+  const [newMembersResult, metricsResult] = await Promise.all([
     newMembersQuery,
-    loadActiveRelationships(client, scopedProfileIds),
+    client.rpc("get_admin_overview_metrics", {
+      p_scopes: metricsScopes,
+      p_week_start: weekRange.weekStart,
+      p_week_end: weekRange.weekEnd,
+      p_year: emptyMetrics.year,
+      p_month: emptyMetrics.month,
+    }),
   ]);
+  const counts = metricsResult.data?.[0];
 
-  if (newMembersResult.error || relationships === null) {
-    return { metrics: null, error: "지금 운영 지표를 불러올 수 없습니다." };
-  }
-
-  const coachIds = new Set(relationships.map((row) => row.coach_profile_id));
-  const coacheeIds = Array.from(
-    new Set(relationships.map((row) => row.coachee_profile_id)),
-  );
-  const [submitted, dailySubmitted, monthlySubmitted] = await Promise.all([
-    loadSubmittedCoacheeIds(
-      client,
-      coacheeIds,
-      weekRange.weekStart,
-      weekRange.weekEnd,
-    ),
-    loadDailySubmittedProfileIds(
-      client,
-      coacheeIds,
-      weekRange.weekStart,
-      weekRange.weekEnd,
-    ),
-    loadMonthlySubmittedProfileIds(
-      client,
-      coacheeIds,
-      emptyMetrics.year,
-      emptyMetrics.month,
-    ),
-  ]);
-
-  if (submitted === null || dailySubmitted === null || monthlySubmitted === null) {
-    return { metrics: null, error: "지금 운영 지표를 불러올 수 없습니다." };
+  if (newMembersResult.error || metricsResult.error || !counts) {
+    return failure;
   }
 
   return {
     metrics: {
       ...emptyMetrics,
       newMembersLast7Days: newMembersResult.count ?? 0,
-      activeRelationships: relationships.length,
-      activeCoaches: coachIds.size,
-      activeCoachees: coacheeIds.length,
-      submittedThisWeek: submitted.size,
-      submittedDailyThisWeek: dailySubmitted.size,
-      submittedMonthlyThisMonth: monthlySubmitted.size,
+      activeRelationships: Number(counts.active_relationships),
+      activeCoaches: Number(counts.active_coaches),
+      activeCoachees: Number(counts.active_coachees),
+      submittedThisWeek: Number(counts.submitted_weekly),
+      submittedDailyThisWeek: Number(counts.submitted_daily),
+      submittedMonthlyThisMonth: Number(counts.submitted_monthly),
     },
     error: null,
   };

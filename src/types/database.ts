@@ -2176,6 +2176,23 @@ export type Database = {
           updated_at: string;
         }[];
       };
+      get_admin_overview_metrics: {
+        Args: {
+          p_scopes: Json | null;
+          p_week_start: string;
+          p_week_end: string;
+          p_year: number;
+          p_month: number;
+        };
+        Returns: {
+          active_relationships: number;
+          active_coaches: number;
+          active_coachees: number;
+          submitted_weekly: number;
+          submitted_daily: number;
+          submitted_monthly: number;
+        }[];
+      };
       get_genealogy_assign_candidates: {
         Args: { p_scopes: Json };
         Returns: {
