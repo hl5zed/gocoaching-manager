@@ -40,6 +40,12 @@ const AFFILIATION_LOOKUP_CACHE_MAX_ENTRIES = 200;
 // 월 실적을 저장한 직후 최대 이 시간만큼 요약 숫자가 늦게 바뀔 수 있다(표 행은 매번 최신).
 const PROGRESS_OVERVIEW_CACHE_TTL_MS = 60 * 1000;
 const PROGRESS_OVERVIEW_CACHE_MAX_ENTRIES = 200;
+// 페이지 번호 없이 부르는 곳(대시보드·보고서·인쇄)은 전체 결과를 잠깐 저장해 둔다.
+// 새로 고침·동시 접속 때 전체 기획안·실적을 매번 다시 읽지 않게 한다.
+// 항목 하나가 전체 행이라 크므로 상한을 요약 캐시보다 작게 둔다.
+// 월 실적을 저장한 직후 최대 이 시간만큼 대시보드·보고서 숫자가 늦게 바뀔 수 있다.
+const PROGRESS_FULL_RESULT_CACHE_TTL_MS = 60 * 1000;
+const PROGRESS_FULL_RESULT_CACHE_MAX_ENTRIES = 50;
 
 type ServiceSupabaseClient = NonNullable<
   ReturnType<typeof createSupabaseServiceClient>["client"]
@@ -215,7 +221,17 @@ const progressOverviewInflight = new InflightResults<ProgressOverviewCacheEntry>
 
 type ProgressOverviewLeaseHolder = {
   lease: InflightLease<ProgressOverviewCacheEntry> | null;
+  fullResultLease: InflightLease<CoachMakerMoksilgiProgressData> | null;
 };
+
+type CoachMakerMoksilgiProgressData = NonNullable<GetCoachMakerMoksilgiProgressResult["data"]>;
+
+const progressFullResultCache = new BoundedTtlCache<CoachMakerMoksilgiProgressData>({
+  maxEntries: PROGRESS_FULL_RESULT_CACHE_MAX_ENTRIES,
+  ttlMs: PROGRESS_FULL_RESULT_CACHE_TTL_MS,
+});
+// 캐시가 비었을 때 같은 키의 전체 계산이 동시에 여러 번 돌지 않도록, 진행 중인 계산을 함께 쓴다.
+const progressFullResultInflight = new InflightResults<CoachMakerMoksilgiProgressData>();
 
 export type CoachMakerMoksilgiProgressFilters = {
   year: number;
@@ -1264,13 +1280,14 @@ function setCachedProgressOverview(
 export async function getCoachMakerMoksilgiProgress(
   filters: CoachMakerMoksilgiProgressFilters,
 ): Promise<GetCoachMakerMoksilgiProgressResult> {
-  const overviewLeaseHolder: ProgressOverviewLeaseHolder = { lease: null };
+  const overviewLeaseHolder: ProgressOverviewLeaseHolder = { lease: null, fullResultLease: null };
 
   try {
     return await loadCoachMakerMoksilgiProgress(filters, overviewLeaseHolder);
   } finally {
     // 요약 계산을 맡았는데 중간에 오류·조기 반환으로 끝났으면, 기다리던 요청이 각자 계산하도록 풀어 준다.
     overviewLeaseHolder.lease?.settle(null);
+    overviewLeaseHolder.fullResultLease?.settle(null);
   }
 }
 
@@ -1372,6 +1389,36 @@ async function loadCoachMakerMoksilgiProgress(
         message: "코치메이커 권한이 없습니다.",
       },
     };
+  }
+
+  // 페이지 번호 없는 전체 조회: 로그인·역할 확인 뒤, 같은 사용자·역할 범위·연도·조건의 결과가 있으면 그대로 쓴다.
+  // 키에 프로필 id와 역할 범위가 들어가므로 다른 사람·다른 범위의 결과를 쓰지 않는다.
+  const fullResultCacheKey = requestedPagination.isPaginated
+    ? null
+    : `full:${buildProgressOverviewCacheKey({
+        filters,
+        profileId,
+        roles: (roles ?? []) as ScopedRoleRow[],
+        timezone: effectiveTimezone,
+        year: selectedYear,
+      })}`;
+
+  if (fullResultCacheKey) {
+    const cachedFullResult = progressFullResultCache.get(fullResultCacheKey);
+    perf.mark("cache.progress_full_result", cachedFullResult ? 1 : 0);
+    if (cachedFullResult) return { data: cachedFullResult, error: null };
+
+    const inflightFullResult = progressFullResultInflight.join(fullResultCacheKey);
+
+    if (inflightFullResult) {
+      // 같은 조건의 전체 계산을 다른 요청이 진행 중이면 그 결과를 기다려 쓴다.
+      // 그 계산이 실패하면(null) 이 요청이 직접 계산한다.
+      const sharedFullResult = await inflightFullResult;
+      perf.mark("cache.progress_full_result_inflight", sharedFullResult ? 1 : 0);
+      if (sharedFullResult) return { data: sharedFullResult, error: null };
+    } else {
+      overviewLeaseHolder.fullResultLease = progressFullResultInflight.lead(fullResultCacheKey);
+    }
   }
 
   const serviceClientResult = getServiceClientResult();
@@ -1884,20 +1931,24 @@ async function loadCoachMakerMoksilgiProgress(
   perf.mark("build.table_rows", tableRows.length);
   perf.mark("build.complete", tableRows.length);
 
-  return {
-    data: {
-      rows: tableRows,
-      printRows,
-      printRelationshipRows,
-      relationshipRows,
-      averageRow: summary.averageRow,
-      overview,
-      pagination,
-      upToCurrentRate: summary.upToCurrentRate,
-      year: selectedYear,
-      timezone: effectiveTimezone,
-      scopeMode: accessibleProfileIds === null ? "all" : "direct_coaching_relationships",
-    },
-    error: null,
+  const data: CoachMakerMoksilgiProgressData = {
+    rows: tableRows,
+    printRows,
+    printRelationshipRows,
+    relationshipRows,
+    averageRow: summary.averageRow,
+    overview,
+    pagination,
+    upToCurrentRate: summary.upToCurrentRate,
+    year: selectedYear,
+    timezone: effectiveTimezone,
+    scopeMode: accessibleProfileIds === null ? "all" : "direct_coaching_relationships",
   };
+
+  if (fullResultCacheKey) {
+    progressFullResultCache.set(fullResultCacheKey, data);
+    overviewLeaseHolder.fullResultLease?.settle(data);
+  }
+
+  return { data, error: null };
 }
